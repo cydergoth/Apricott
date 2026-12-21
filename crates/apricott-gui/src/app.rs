@@ -206,7 +206,28 @@ impl ApricottApp {
     }
 }
 
+/// egui 0.31 inserts an input-method commit only when the cursor is still where
+/// the input-method session began. IBus on Wayland starts the session once and
+/// then sends every typed key as a bare commit, so only the first letter of a
+/// name landed. A commit is just the text to insert (over the selected preedit
+/// text, while composing), so pass it on as plain text, unless the same text
+/// already came as a key's text this frame.
+pub(crate) fn ime_commits_as_text(events: &mut [egui::Event]) {
+    let texts: Vec<String> = events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.clone()) } else { None }).collect();
+    for e in events.iter_mut() {
+        if let egui::Event::Ime(egui::ImeEvent::Commit(t)) = e {
+            if !t.is_empty() && t != "\n" && t != "\r" && !texts.contains(t) {
+                *e = egui::Event::Text(std::mem::take(t));
+            }
+        }
+    }
+}
+
 impl eframe::App for ApricottApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        ime_commits_as_text(&mut raw_input.events);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = Instant::now();
         self.state.frame_dt = self

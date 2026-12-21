@@ -882,4 +882,67 @@ mod tests {
         assert_eq!(p, [0, MODULE_H + GRID]);
         assert_eq!(t, vec![([0, 0], STD)]);
     }
+
+    // Click a page's name, type a new one, press Enter: the page takes it.
+    fn rename_page(type_name: &str, ime: bool, fix: bool) -> (String, String) {
+        crate::registry::load_modules(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/modules"));
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(crate::sprite::SpriteCache { sheets: Default::default(), regions: Default::default() });
+        state.ui_sounds.muted = true;
+        state.fit_view_pending = false;
+        let mt = crate::registry::find_module_type(type_name).unwrap();
+        let id = state.add_module_at(&mt, [0, 0]);
+        let modifiers = egui::Modifiers::default();
+        let mut time = 0.0;
+        let mut frame = |state: &mut AppState, mut events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            if fix {
+                crate::app::ime_commits_as_text(&mut events);
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                time: Some(time), events, ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| draw(ctx, state));
+        };
+        frame(&mut state, vec![]);
+        frame(&mut state, vec![]);
+        let r = state.rack.module_rect(state.modules[id].pos, mt.size, state.rack_origin);
+        let s = r.height() / mt.size[1] as f32;
+        let name = r.min + egui::vec2(r.width() / 2.0, 15.0 * s);
+        frame(&mut state, vec![egui::Event::PointerMoved(name), egui::Event::PointerButton { pos: name, button: egui::PointerButton::Primary, pressed: true, modifiers }]);
+        frame(&mut state, vec![egui::Event::PointerButton { pos: name, button: egui::PointerButton::Primary, pressed: false, modifiers }]);
+        frame(&mut state, vec![]);
+        let key = |k: egui::Key, pressed| egui::Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers };
+        // select all, then type GAMING
+        frame(&mut state, vec![egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND }]);
+        for (i, (k, t)) in [(egui::Key::G, "G"), (egui::Key::A, "A"), (egui::Key::M, "M"), (egui::Key::I, "I"), (egui::Key::N, "N"), (egui::Key::G, "G")].into_iter().enumerate() {
+            if ime {
+                // what egui-winit passes on from IBus on Wayland: the session
+                // starts once, then every key is a bare commit
+                use egui::ImeEvent::*;
+                let mut ev = if i == 0 { vec![egui::Event::Ime(Enabled)] } else { vec![] };
+                ev.extend([egui::Event::Ime(Commit(t.into())), egui::Event::Ime(Disabled)]);
+                frame(&mut state, ev);
+            } else {
+                frame(&mut state, vec![key(k, true), egui::Event::Text(t.into())]);
+                frame(&mut state, vec![key(k, false)]);
+            }
+        }
+        let typed = state.rename_text.clone();
+        frame(&mut state, vec![key(egui::Key::Enter, true)]);
+        frame(&mut state, vec![key(egui::Key::Enter, false)]);
+        (typed, apricott_common::deck::PageCfg::parse(&state.modules[id].device_name).name)
+    }
+
+    #[test]
+    fn page_rename_takes_the_whole_name() {
+        let whole = ("GAMING".to_string(), "GAMING".to_string());
+        for ty in ["Stream Deck Page"] {
+            assert_eq!(rename_page(ty, false, true), whole, "{ty}, keys");
+            assert_eq!(rename_page(ty, true, true), whole, "{ty}, input method");
+        }
+        // without the fix egui keeps only the first input-method commit
+        assert_eq!(rename_page("Stream Deck Page", true, false).0, "G");
+    }
 }
