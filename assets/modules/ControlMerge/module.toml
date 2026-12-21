@@ -1,5 +1,5 @@
 name = "Control Merge"
-description = "Lets two to four control signals drive one input, e.g. a Stream Deck key and a hotkey working the same switch. TOGGLE: a press at any input flips the output (use push or hold keys). ANY: on while any input is on. Click the display to flip it by hand."
+description = "Lets two to four control signals drive one input, e.g. a Stream Deck key and a hotkey working the same switch. TOGGLE: each press at any input flips the output. ANY: on while any input is on. Click the display to flip it by hand."
 category = "Control"
 audio_kind = "control_merge"
 channels = 0
