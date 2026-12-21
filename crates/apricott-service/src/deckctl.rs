@@ -156,11 +156,27 @@ pub fn view(state: &ServiceState, ctl: &ControlEngine, deck_uid: u64) -> DeckVie
             } else {
                 String::new()
             };
+            // what's wired into the key's DATA input, if anything
+            let info = wired_props(state, page, deck::key_info_jack(i)).map(|props| {
+                let ki = &p.key_info[i];
+                match props.iter().find(|x| x.id == ki.prop).or_else(|| props.first()) {
+                    Some(x) => SectionView {
+                        title: if ki.tag || x.short.is_empty() { x.label.clone() } else { x.short.clone() },
+                        value: x.value.clone(),
+                        level: x.level,
+                        on: x.on,
+                        marker: x.marker,
+                        view: None,
+                    },
+                    None => SectionView::default(),
+                }
+            });
             KeyView {
                 label,
                 on: if k.mode == KeyMode::Toggle { k.on } else { held },
                 page: k.mode == KeyMode::Page,
                 current: false,
+                info,
             }
         })
         .collect();
@@ -352,6 +368,52 @@ mod tests {
         // unwired: a notice for decks without a strip to show on a key
         let lone = add(&mut s, "Stream Deck MK.2", 0, 1000);
         assert_eq!(view(&s, &e, lone).notice.as_deref(), Some("Wire a page"));
+    }
+
+    #[test]
+    fn mk2_keys_show_wired_info() {
+        let (mut s, mut e) = setup();
+        let dk = add(&mut s, "Stream Deck MK.2", 0, 0);
+        s.set_module_state(dk, DeckCfg { serial: "MK2".into(), page: 0, brightness: 50 }.to_json());
+        let p1 = add(&mut s, "Stream Deck MK.2 Page", 160, 0);
+        assert!(cable(&mut s, (dk, deck::DECK_OUT), (p1, deck::DECK_IN)));
+        let ab = add(&mut s, "A/B Switch", 0, 400);
+        let board = add(&mut s, "Control Board 2", 160, 400);
+        // A/B switch DATA -> S1; board DATA -> S2, showing CH 1's slider level
+        assert!(cable(&mut s, (ab, control::DATA_JACK), (p1, deck::key_info_jack(0))));
+        assert!(cable(&mut s, (board, control::DATA_JACK), (p1, deck::key_info_jack(1))));
+        assert!(!cable(&mut s, (p1, deck::key_jack(2)), (p1, deck::key_info_jack(2))), "control never into a data input");
+        let mut c = PageCfg::parse("");
+        c.key_info[1].prop = "c0.level".into();
+        c.keys[1].label = "Game".into();
+        s.set_module_state(p1, c.to_json());
+        e.tick(&mut s);
+
+        let v = view(&s, &e, dk);
+        let a = v.keys[0].info.as_ref().expect("key 1 shows the switch");
+        assert_eq!((a.value.as_str(), a.on), ("A", Some(false)));
+        let b = v.keys[1].info.as_ref().expect("key 2 shows the board");
+        assert_eq!(b.title, "CH 1 slider level");
+        assert_eq!(b.value, "0.0 dB");
+        assert!(b.level.is_some());
+        assert_eq!(v.keys[1].label, "Game");
+        assert!(v.keys[2].info.is_none());
+        // named sides show by name, and follow the switch
+        let names = control::AbNames { name_a: "Analog".into(), name_b: "Headphone".into() };
+        s.set_module_state(ab, names.to_json());
+        assert_eq!(view(&s, &e, dk).keys[0].info.as_ref().unwrap().value, "Analog");
+        s.switches_on.insert(ab);
+        let flipped = view(&s, &e, dk);
+        assert_eq!((flipped.keys[0].info.as_ref().unwrap().value.as_str(), flipped.keys[0].info.as_ref().unwrap().on), ("Headphone", Some(true)));
+        // info tag off: just the name
+        let mut c = PageCfg::parse(&cfg(&s, p1));
+        c.key_info[1].tag = false;
+        s.set_module_state(p1, c.to_json());
+        assert_eq!(view(&s, &e, dk).keys[1].info.as_ref().unwrap().title, "CH 1");
+        // the key still does its own job: key 1 is a push key over the info
+        handle(&mut s, &mut e, "MK2", DeckEvent::KeyDown(0));
+        assert!(view(&s, &e, dk).keys[0].on);
+        handle(&mut s, &mut e, "MK2", DeckEvent::KeyUp(0));
     }
 
     #[test]

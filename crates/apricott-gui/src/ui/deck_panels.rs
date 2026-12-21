@@ -144,7 +144,14 @@ fn page_layout(jacks: &[(u8, [f32; 2])], rect: Rect, s: f32) -> PageLayout {
             rect.min + Vec2::new(o[0], o[1]) * s
         })
     };
-    let keys = (0..deck::KEYS).filter_map(|k| at(deck::key_jack(k))).map(|p| Rect::from_center_size(p - Vec2::new(0.0, 34.0 * s), Vec2::splat(44.0 * s))).collect();
+    // a key sits above its K output, or centred over K and its S input
+    let keys = (0..deck::KEYS)
+        .filter_map(|k| {
+            let out = at(deck::key_jack(k))?;
+            Some(at(deck::key_info_jack(k)).map_or(out, |i| Pos2::new((out.x + i.x) / 2.0, out.y)))
+        })
+        .map(|p| Rect::from_center_size(p - Vec2::new(0.0, 34.0 * s), Vec2::splat(44.0 * s)))
+        .collect();
     let strip = (0..deck::DIALS as u8).filter_map(|i| at(deck::STRIP_IN + i)).map(|p| Rect::from_center_size(p - Vec2::new(0.0, 28.0 * s), Vec2::new(66.0, 26.0) * s)).collect();
     let dials = (0..deck::DIALS as u8)
         .filter_map(|i| Some((at(deck::DIAL_OUT + i)?, at(deck::PRESS_OUT + i)?)))
@@ -153,8 +160,8 @@ fn page_layout(jacks: &[(u8, [f32; 2])], rect: Rect, s: f32) -> PageLayout {
     PageLayout { name_lcd: Rect::from_min_max(rect.min + Vec2::new(12.0, 8.0) * s, Pos2::new(rect.max.x - 12.0 * s, rect.min.y + 22.0 * s)), keys, strip, dials }
 }
 
-// key tile, lit when on
-fn paint_key(p: &egui::Painter, r: Rect, s: f32, label: &str, on: bool, page: bool, tint: Color32) {
+// key tile, lit when on; with `info` (title, wired prop) it shows that instead
+fn paint_key(p: &egui::Painter, r: Rect, s: f32, label: &str, on: bool, page: bool, info: Option<(&str, &data::Prop)>, tint: Color32) {
     let t = |c| panel::tinted(c, tint);
     let (name, fg) = if on {
         ("deck/key-on", Color32::from_rgb(255, 236, 200))
@@ -164,6 +171,30 @@ fn paint_key(p: &egui::Painter, r: Rect, s: f32, label: &str, on: bool, page: bo
         ("deck/key", Color32::from_gray(200))
     };
     art::draw9(p, name, r, s, [6.0, 6.0, 6.0, 7.0], tint);
+    if let Some((title, x)) = info {
+        let title = if label.trim().is_empty() { title } else { label };
+        let dim = if on { fg } else { Color32::from_gray(150) };
+        let tg = p.layout_no_wrap(title.to_string(), egui::FontId::proportional(5.0 * s), t(dim));
+        let tscale = ((r.width() - 4.0 * s) / tg.size().x).min(1.0);
+        p.text(r.center_top() + Vec2::new(0.0, 6.0 * s), egui::Align2::CENTER_TOP, title, egui::FontId::proportional(5.0 * s * tscale), t(dim));
+        let vcol = if on { fg } else if x.on == Some(false) { Color32::from_gray(160) } else { AMBER };
+        let vg = p.layout_no_wrap(x.value.clone(), egui::FontId::proportional(9.0 * s), t(vcol));
+        let vscale = ((r.width() - 4.0 * s) / vg.size().x).min(1.0);
+        p.text(r.center() - Vec2::new(0.0, 1.0 * s), egui::Align2::CENTER_CENTER, &x.value, egui::FontId::proportional(9.0 * s * vscale), t(vcol));
+        if let Some(l) = x.level {
+            let bar = Rect::from_min_size(Pos2::new(r.min.x + 5.0 * s, r.max.y - 10.0 * s), Vec2::new(r.width() - 10.0 * s, 2.5 * s));
+            p.rect_filled(bar, 0.0, t(Color32::from_rgb(40, 42, 48)));
+            p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * l.clamp(0.0, 1.0), bar.height())), 0.0, t(if on { fg } else { AMBER }));
+            if let Some(m) = x.marker {
+                let mx = bar.min.x + bar.width() * m.clamp(0.0, 1.0);
+                p.line_segment([Pos2::new(mx, bar.min.y - 1.5 * s), Pos2::new(mx, bar.max.y + 1.5 * s)], Stroke::new((0.8 * s).max(1.0), t(Color32::from_gray(235))));
+            }
+        } else if let Some(lit) = x.on {
+            let c = if lit { Color32::from_rgb(120, 240, 120) } else { Color32::from_rgb(50, 60, 50) };
+            p.circle_filled(Pos2::new(r.center().x, r.max.y - 9.0 * s), 2.2 * s, t(c));
+        }
+        return;
+    }
     let galley = p.layout(label.to_string(), egui::FontId::proportional(7.5 * s), t(fg), r.width() - 4.0 * s);
     p.galley(r.center() - galley.size() / 2.0, galley, t(fg));
 }
@@ -192,7 +223,7 @@ pub fn page_preview(p: &egui::Painter, mt: &ModuleType, rect: Rect, s: f32, tint
     panel::draw_lcd_window(p, l.name_lcd, s, tint);
     super::lcd::draw(p, l.name_lcd, "PAGE", 0.0);
     for r in &l.keys {
-        paint_key(p, *r, s, "", false, false, tint);
+        paint_key(p, *r, s, "", false, false, None, tint);
     }
     for (i, r) in l.strip.iter().enumerate() {
         paint_section(p, *r, s, &format!("DIAL {}", i + 1), "0.00", Some(0.5), None, tint);
@@ -261,6 +292,18 @@ pub fn draw_page(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
         "Click to rename"
     });
 
+    // what's wired into each key's S input and into each strip section's: (module, its jack)
+    let wired_at = |num: u8| -> Option<(ModuleId, u8)> {
+        let jid = jack_ids.iter().find(|(n, _)| *n == num)?.1;
+        let from = state.cables.values().find(|c| c.to_jack == jid)?.from_jack;
+        let mid = state.jacks.get(from)?.module_id;
+        let num = state.modules.get(mid)?.jacks.iter().find(|j| j.id == from)?.jack_id_num;
+        Some((mid, num))
+    };
+    let key_src: Vec<Option<(String, Vec<data::Prop>)>> = (0..l.keys.len())
+        .map(|k| wired_at(deck::key_info_jack(k)).and_then(|(mid, jack)| state.modules.get(mid).map(|src| (src.type_name.clone(), props_ctx_props(state, src, jack)))))
+        .collect();
+
     // keys
     for (k, r) in l.keys.iter().enumerate() {
         let key = cfg.keys[k].clone();
@@ -271,7 +314,11 @@ pub fn draw_page(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
         } else {
             String::new()
         };
-        paint_key(painter, *r, s, &label, key.mode == KeyMode::Toggle && key.on, key.mode == KeyMode::Page, Color32::WHITE);
+        let ki = cfg.key_info[k].clone();
+        let info = key_src[k].as_ref().and_then(|(_, props)| props.iter().find(|p| p.id == ki.prop).or_else(|| props.first())).map(|p| {
+            (if ki.tag || p.short.is_empty() { p.label.as_str() } else { p.short.as_str() }, p)
+        });
+        paint_key(painter, *r, s, &label, key.mode == KeyMode::Toggle && key.on, key.mode == KeyMode::Page, info, Color32::WHITE);
         let kr = ui.interact(*r, id(format!("key{k}")), egui::Sense::click());
         let popup = id(format!("keypop{k}"));
         if kr.clicked() {
@@ -279,6 +326,7 @@ pub fn draw_page(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
             ui.memory_mut(|mm| mm.toggle_popup(popup));
         }
         let mut new_key = key.clone();
+        let mut new_ki = ki.clone();
         egui::popup_below_widget(ui, popup, &kr, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_min_width(220.0);
             ui.label(format!("Key {}", k + 1));
@@ -305,23 +353,38 @@ pub fn draw_page(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
                     ui.small("Wire another Stream Deck Page to the same deck to jump to it.");
                 }
             }
+            // info from the module wired into this key's S input
+            if jack_ids.iter().any(|(n, _)| *n == deck::key_info_jack(k)) {
+                ui.separator();
+                match &key_src[k] {
+                    Some((ty, props)) => {
+                        ui.checkbox(&mut new_ki.tag, "Show info tag").on_hover_text("On: \"CH 1 live level\". Off: just the name, \"CH 1\". A label set above replaces both.");
+                        ui.label(format!("Show from {ty}:"));
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            for p in props {
+                                if ui.selectable_label(new_ki.prop == p.id, format!("{}   {}", p.label, p.value)).clicked() {
+                                    new_ki.prop = p.id.clone();
+                                }
+                            }
+                        });
+                    }
+                    None => {
+                        ui.small(format!("Wire a module's DATA port (its right edge) into S{} to show its info on this key: an A/B state, a level, a mute light.", k + 1));
+                    }
+                }
+            }
         });
         if new_key != key {
             cfg.keys[k] = new_key;
+        }
+        if new_ki != ki {
+            cfg.key_info[k] = new_ki;
         }
         kr.on_hover_text("Click to set this key");
     }
 
     // strip sections show what's wired into S1..S4, or the dial value
-    let wired: Vec<Option<(ModuleId, u8)>> = (0..deck::DIALS as u8)
-        .map(|i| {
-            let jid = jack_ids.iter().find(|(n, _)| *n == deck::STRIP_IN + i)?.1;
-            let from = state.cables.values().find(|c| c.to_jack == jid)?.from_jack;
-            let mid = state.jacks.get(from)?.module_id;
-            let num = state.modules.get(mid)?.jacks.iter().find(|j| j.id == from)?.jack_id_num;
-            Some((mid, num))
-        })
-        .collect();
+    let wired: Vec<Option<(ModuleId, u8)>> = (0..deck::DIALS as u8).map(|i| wired_at(deck::STRIP_IN + i)).collect();
     for (i, r) in l.strip.iter().enumerate() {
         let d = &cfg.dials[i];
         let src_props = wired[i].and_then(|(mid, jack)| state.modules.get(mid).map(|src| (src.type_name.clone(), props_ctx_props(state, src, jack))));

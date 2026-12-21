@@ -58,6 +58,9 @@ pub struct KeyView {
     pub page: bool,
     /// Lit: this key's page is the one shown.
     pub current: bool,
+    /// Info from a module wired into the key's DATA input: shown with the
+    /// label (or the info's name) on top.
+    pub info: Option<SectionView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -397,6 +400,10 @@ fn key_image(k: &KeyView, font: &FontArc, px: u32) -> RgbImage {
         (DARK, Rgb([200, 200, 205]))
     };
     let mut img = RgbImage::from_pixel(px, px, bg);
+    if let Some(info) = &k.info {
+        key_info(&mut img, k, info, font, sc, fg);
+        return img;
+    }
     let text = k.label.trim();
     let lines: Vec<String> = if text.len() > 9 && text.contains(' ') {
         let mid = text.len() / 2;
@@ -417,6 +424,46 @@ fn key_image(k: &KeyView, font: &FontArc, px: u32) -> RgbImage {
         imageproc::drawing::draw_filled_rect_mut(&mut img, r, c);
     }
     img
+}
+
+// A key showing wired info: its label (or the info's name) on top, the value
+// in the middle and a level bar or on/off light at the bottom. `sc`: key px / 120.
+fn key_info(img: &mut RgbImage, k: &KeyView, s: &SectionView, font: &FontArc, sc: f32, fg: Rgb<u8>) {
+    use imageproc::drawing::{draw_filled_circle_mut, draw_filled_rect_mut};
+    use imageproc::rect::Rect;
+    let at = |x: f32, y: f32, w: f32, h: f32| Rect::at(x.round() as i32, y.round() as i32).of_size(w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+    let lit = k.on || k.current;
+    let title = if k.label.trim().is_empty() { s.title.trim() } else { k.label.trim() };
+    let tsize = fit(font, title, 22.0 * sc, 112.0 * sc);
+    centred(img, font, title, 60.0 * sc, 20.0 * sc, tsize, if lit { fg } else { Rgb([150, 155, 165]) });
+    let vcol = if lit {
+        fg
+    } else if s.on == Some(false) {
+        Rgb([160, 160, 165])
+    } else {
+        AMBER
+    };
+    let vsize = fit(font, &s.value, 38.0 * sc, 112.0 * sc);
+    centred(img, font, &s.value, 60.0 * sc, 57.0 * sc, vsize, vcol);
+    let bar_h = (9.0 * sc).max(4.0);
+    if let Some(l) = s.level {
+        let (x, y, w) = (10.0 * sc, 92.0 * sc, 100.0 * sc);
+        draw_filled_rect_mut(img, at(x, y, w, bar_h), Rgb([40, 42, 48]));
+        let fill = w * l.clamp(0.0, 1.0);
+        if fill >= 1.0 {
+            draw_filled_rect_mut(img, at(x, y, fill, bar_h), if lit { fg } else { AMBER });
+        }
+        if let Some(m) = s.marker {
+            let mx = x + w * m.clamp(0.0, 1.0);
+            draw_filled_rect_mut(img, at(mx - 1.0, y - 4.0 * sc, 3.0, bar_h + 8.0 * sc), Rgb([235, 235, 240]));
+        }
+    } else if let Some(on) = s.on {
+        let c = if on { Rgb([120, 240, 120]) } else { Rgb([50, 60, 50]) };
+        draw_filled_circle_mut(img, ((60.0 * sc) as i32, (96.0 * sc) as i32), (8.0 * sc).max(3.0) as i32, c);
+    } else if k.page {
+        let c = if k.current { AMBER } else { Rgb([110, 140, 190]) };
+        draw_filled_rect_mut(img, at(30.0 * sc, 100.0 * sc, 60.0 * sc, (5.0 * sc).max(3.0)), c);
+    }
 }
 
 // The touch strip (800x100): four 200-wide sections with a title, a value
@@ -466,10 +513,15 @@ mod tests {
     #[test]
     fn renders_keys_and_strip() {
         let Some(f) = load_font() else { return };
-        let k = key_image(&KeyView { label: "Discord Mute".into(), on: true, page: false, current: false }, &f, 120);
+        let k = key_image(&KeyView { label: "Discord Mute".into(), on: true, ..Default::default() }, &f, 120);
         assert_eq!(k.dimensions(), (120, 120));
-        let k = key_image(&KeyView { label: "GAME".into(), on: false, page: true, current: false }, &f, 72);
+        let k = key_image(&KeyView { label: "GAME".into(), page: true, ..Default::default() }, &f, 72);
         assert_eq!(k.dimensions(), (72, 72));
+        // a key with a level: the bar is drawn in amber
+        let info = SectionView { title: "Mic".into(), value: "-12.0 dB".into(), level: Some(0.8), marker: Some(0.5), ..Default::default() };
+        let k = key_image(&KeyView { info: Some(info), ..Default::default() }, &f, 72);
+        assert_eq!(k.dimensions(), (72, 72));
+        assert!(k.pixels().any(|p| *p == AMBER));
         let s = strip_image(
             &vec![SectionView { title: "CH 1 level".into(), value: "-6.0 dB".into(), level: Some(0.4), on: None, marker: None, view: None }; 4],
             &f,
@@ -489,10 +541,17 @@ mod preview {
     fn deck_preview() {
         let (Some(dir), Some(f)) = (std::env::var_os("APRICOTT_DECK_PREVIEW"), load_font()) else { return };
         let dir = std::path::PathBuf::from(dir);
+        let sec = |title: &str, value: &str, level: Option<f32>, on: Option<bool>, marker: Option<f32>| SectionView {
+            title: title.into(), value: value.into(), level, on, marker, view: None,
+        };
         let keys = [
-            KeyView { label: "Mute Discord".into(), on: true, page: false, current: false },
-            KeyView { label: "GAME".into(), on: false, page: true, current: false },
-            KeyView { label: "Mic".into(), on: false, page: false, current: false },
+            KeyView { label: "Mute Discord".into(), on: true, ..Default::default() },
+            KeyView { label: "GAME".into(), page: true, ..Default::default() },
+            KeyView { label: "Mic".into(), ..Default::default() },
+            KeyView { info: Some(sec("Headset/Speakers", "B", None, Some(true), None)), ..Default::default() },
+            KeyView { info: Some(sec("Mic live level", "-18.2 dB", Some(0.7), None, None)), ..Default::default() },
+            KeyView { label: "Game".into(), info: Some(sec("CH 1 slider + live", "-9.1 | -6.0 dB", Some(0.85), None, Some(0.9))), ..Default::default() },
+            KeyView { label: "Mic".into(), on: true, info: Some(sec("CH 2 mute", "MUTED", None, Some(true), None)), ..Default::default() },
         ];
         for (i, k) in keys.iter().enumerate() {
             key_image(k, &f, 120).save(dir.join(format!("key{i}.png"))).unwrap();
@@ -527,7 +586,7 @@ mod hardware {
         deck.reset().unwrap();
         let f = load_font().unwrap();
         let v = DeckView {
-            keys: (1..=kind.key_count()).map(|i| KeyView { label: format!("KEY {i}"), on: i == 1, page: i == kind.key_count(), current: false }).collect(),
+            keys: (1..=kind.key_count()).map(|i| KeyView { label: format!("KEY {i}"), on: i == 1, page: i == kind.key_count(), ..Default::default() }).collect(),
             strip: (1..=4).map(|i| SectionView { title: format!("DIAL {i}"), value: "APRICOTT".into(), level: Some(i as f32 / 4.0), on: None, marker: None, view: None }).collect(),
             brightness: 60,
             notice: None,

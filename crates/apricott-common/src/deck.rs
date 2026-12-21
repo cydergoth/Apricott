@@ -15,6 +15,9 @@ pub const DIAL_OUT: u8 = 11;
 pub const PRESS_OUT: u8 = 21;
 /// Strip section DATA inputs S1..S4: 31..34.
 pub const STRIP_IN: u8 = 31;
+/// Key DATA inputs S1..S15 (15-key pages): 61..75. A key with one wired shows
+/// that module's info (name, value, level bar or light) instead of a label.
+pub const KEY_INFO_IN: u8 = 61;
 /// The page's DECK input, wired from a Stream Deck module to say which deck it is on.
 pub const DECK_IN: u8 = 40;
 /// Stream Deck module DECK outputs 1..6 (one per page).
@@ -33,6 +36,11 @@ pub fn key_jack(k: usize) -> u8 {
     } else {
         KEY_OUT_HI + (k - 8) as u8
     }
+}
+
+/// DATA input jack of key `k` (0-based).
+pub fn key_info_jack(k: usize) -> u8 {
+    KEY_INFO_IN + k as u8
 }
 
 /// Key (0-based) of output jack `n`, if it is a key output.
@@ -191,6 +199,10 @@ pub struct PageCfg {
     pub dials: Vec<DialCfg>,
     #[serde(default)]
     pub strip: Vec<StripCfg>,
+    /// What each key shows from the module wired into its DATA input (only
+    /// `prop` and `tag` apply: a press is the key's own action).
+    #[serde(default)]
+    pub key_info: Vec<StripCfg>,
 }
 
 impl Default for StripCfg {
@@ -205,6 +217,7 @@ impl PageCfg {
         p.keys.resize(KEYS, KeyCfg::default());
         p.dials.resize(DIALS, DialCfg::default());
         p.strip.resize(DIALS, StripCfg::default());
+        p.key_info.resize(KEYS, StripCfg::default());
         if p.name.trim().is_empty() {
             p.name = "PAGE".into();
         }
@@ -256,7 +269,7 @@ mod tests {
     #[test]
     fn page_cfg_fills_in() {
         let p = PageCfg::parse("default");
-        assert_eq!((p.keys.len(), p.dials.len(), p.strip.len()), (15, 4, 4));
+        assert_eq!((p.keys.len(), p.dials.len(), p.strip.len(), p.key_info.len()), (15, 4, 4, 15));
         assert_eq!(p.name, "PAGE");
         assert!(p.dials[0].reset_on_press);
         assert_eq!(PageCfg::parse(&p.to_json()), p);
@@ -268,13 +281,14 @@ mod tests {
             assert_eq!(key_of_jack(key_jack(k)), Some(k));
         }
         let keys: Vec<u8> = (0..KEYS).map(key_jack).collect();
-        for other in (DIAL_OUT..DIAL_OUT + 4).chain(PRESS_OUT..PRESS_OUT + 4).chain(STRIP_IN..STRIP_IN + 4).chain([DECK_IN, 200]) {
+        let info: Vec<u8> = (0..KEYS).map(key_info_jack).collect();
+        for other in (DIAL_OUT..DIAL_OUT + 4).chain(PRESS_OUT..PRESS_OUT + 4).chain(STRIP_IN..STRIP_IN + 4).chain(info.iter().copied()).chain([DECK_IN, 200]) {
             assert!(!keys.contains(&other), "{other}");
             assert_eq!(key_of_jack(other), None);
         }
         let plus = (1..=8).chain(11..=14).chain(21..=24).chain(31..=34).chain([40, 200]);
         assert_eq!(page_size(plus), (8, 4));
-        assert_eq!(page_size(keys.iter().copied().chain([40, 200])), (15, 0));
+        assert_eq!(page_size(keys.iter().copied().chain(info.iter().copied()).chain([40, 200])), (15, 0));
     }
 
     #[test]
