@@ -937,11 +937,11 @@ mod tests {
         assert_eq!((names.name_a.as_str(), names.name_b.as_str()), ("Analog", "Headphone"));
     }
 
-    // click a Stream Deck Page's name, select all, type, Enter:
+    // click a page module's name, select all, type, Enter:
     // the text in the box before Enter, and the page's name after
-    fn rename_page(typing: Vec<Vec<egui::Event>>, restart_ime: bool) -> (String, String) {
+    fn rename_page(page: &str, typing: Vec<Vec<egui::Event>>, restart_ime: bool) -> (String, String) {
         let (ctx, mut state) = test_canvas();
-        let mt = crate::registry::find_module_type("Stream Deck Page").unwrap();
+        let mt = crate::registry::find_module_type(page).unwrap();
         let id = state.add_module_at(&mt, [0, 0]);
         let none = egui::Modifiers::default();
         let mut time = 0.0;
@@ -988,12 +988,14 @@ mod tests {
         // IBus on Wayland: no key text, a bare commit per key (egui-winit adds Disabled)
         let ibus: Vec<_> = keys.iter().map(|(_, t)| vec![egui::Event::Ime(Commit((*t).into())), egui::Event::Ime(Disabled)]).collect();
 
-        let (_, name) = rename_page(typed, true);
-        assert_eq!(name, "GAMING");
-        let (_, name) = rename_page(ibus.clone(), true);
-        assert_eq!(name, "GAMING");
+        for page in ["Stream Deck Page", "Stream Deck MK.2 Page"] {
+            let (_, name) = rename_page(page, typed.clone(), true);
+            assert_eq!(name, "GAMING", "{page}, keys");
+            let (_, name) = rename_page(page, ibus.clone(), true);
+            assert_eq!(name, "GAMING", "{page}, input method");
+        }
         // egui alone keeps only the first commit
-        let (_, name) = rename_page(ibus, false);
+        let (_, name) = rename_page("Stream Deck MK.2 Page", ibus, false);
         assert_eq!(name, "G");
     }
 
@@ -1007,7 +1009,7 @@ mod tests {
             vec![ime(Preedit("か".into()))],
             vec![ime(Commit("か".into())), ime(Disabled), ime(Enabled), ime(Preedit("n".into()))],
         ];
-        let (typed, _) = rename_page(typing, true);
+        let (typed, _) = rename_page("Stream Deck Page", typing, true);
         assert_eq!(typed, "かn");
     }
 }

@@ -313,8 +313,8 @@ fn main() {
             }
         }
 
-        // Stream Deck +: its keys/dials act on the page it shows, then it
-        // shows the current state
+        // Stream Decks: their keys/dials act on the page shown, then they
+        // show the current state
         if pw.is_some() {
             for (serial, ev) in decks.poll() {
                 deckctl::handle(&mut state, &mut controls, &serial, ev);
@@ -326,7 +326,11 @@ fn main() {
             if connected != state.decks_connected {
                 state.decks_connected = connected;
             }
-            let present: Vec<(String, String)> = decks.present().into_iter().map(|s| (s.clone(), format!("Stream Deck + ({s})"))).collect();
+            let present: Vec<(String, String, apricott_common::deck::DeckModel)> = decks
+                .present()
+                .into_iter()
+                .filter_map(|(s, k)| Some((s.clone(), format!("{} ({s})", streamdeck::kind_name(k)), streamdeck::model_of(k)?)))
+                .collect();
             if present != state.deck_list {
                 state.deck_list = present.clone();
                 state.pending_events.push(apricott_common::ipc::ServerMessage::DeckList { decks: present });

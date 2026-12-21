@@ -74,8 +74,8 @@ pub struct AppState {
     /// Copied modules: (type, offset from the group's top-left, settings, label),
     /// plus their cables: (from index, jack, to index, jack, colour).
     pub clipboard: Option<(Vec<(String, [i32; 2], String, String, String)>, Vec<(usize, u8, usize, u8, usize)>)>,
-    /// Stream Deck + units plugged in: (serial, label), from the service.
-    pub deck_list: Vec<(String, String)>,
+    /// Stream Decks plugged in: (serial, label, model), from the service.
+    pub deck_list: Vec<(String, String, apricott_common::deck::DeckModel)>,
     /// What wired DATA outputs publish (live), from the service.
     pub data_props: HashMap<(u64, u8), Vec<apricott_common::data::Prop>>,
     /// Chosen catalog category (sidebar row).

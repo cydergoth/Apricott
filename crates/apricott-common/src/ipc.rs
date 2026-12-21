@@ -92,8 +92,8 @@ pub enum ServerMessage {
     ProfileLoaded { name: String, missing_modules: Vec<String> },
     /// What wired DATA outputs publish now: ((uid, jack), properties). Replaces the set.
     DataProps { entries: Vec<((u64, u8), Vec<crate::data::Prop>)> },
-    /// Stream Deck + units plugged in: (serial, label). Replaces the list.
-    DeckList { decks: Vec<(String, String)> },
+    /// Stream Decks plugged in: (serial, label, model). Replaces the list.
+    DeckList { decks: Vec<(String, String, crate::deck::DeckModel)> },
     /// A module's settings changed in the service, e.g. a control signal moved a slider.
     DeviceChanged { uid: u64, device_name: String },
     /// Capture devices' ports (only cards with any). Replaces the list.

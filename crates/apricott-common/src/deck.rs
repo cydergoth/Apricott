@@ -1,4 +1,5 @@
-//! Stream Deck + modules.
+//! Stream Deck modules: the Stream Deck + (8 keys, 4 dials, touch strip) and
+//! 15-key decks such as the MK.2 (keys only).
 // only the page shown on the deck gets key/dial input; other pages keep their outputs
 
 use serde::{Deserialize, Serialize};
@@ -6,20 +7,85 @@ use serde::{Deserialize, Serialize};
 // ---- Stream Deck Page jack numbers ----
 /// Key outputs K1..K8: 1..8.
 pub const KEY_OUT: u8 = 1;
+/// Key outputs K9..K15 (15-key pages): 51..57, clear of the dial and strip jacks.
+pub const KEY_OUT_HI: u8 = 51;
 /// Dial value outputs D1..D4: 11..14.
 pub const DIAL_OUT: u8 = 11;
 /// Dial press outputs P1..P4: 21..24.
 pub const PRESS_OUT: u8 = 21;
 /// Strip section DATA inputs S1..S4: 31..34.
 pub const STRIP_IN: u8 = 31;
-/// The page's DECK input, wired from a Stream Deck + to say which deck it is on.
+/// The page's DECK input, wired from a Stream Deck module to say which deck it is on.
 pub const DECK_IN: u8 = 40;
-/// Stream Deck + module DECK outputs 1..6 (one per page).
+/// Stream Deck module DECK outputs 1..6 (one per page).
 pub const DECK_OUT: u8 = 1;
 pub const DECK_OUTS: u8 = 6;
 
-pub const KEYS: usize = 8;
+/// Most keys a page has (a 15-key deck). A Stream Deck + page has 8.
+pub const KEYS: usize = 15;
+/// Most dials a page has (Stream Deck +). A 15-key page has none.
 pub const DIALS: usize = 4;
+
+/// Output jack of key `k` (0-based).
+pub fn key_jack(k: usize) -> u8 {
+    if k < 8 {
+        KEY_OUT + k as u8
+    } else {
+        KEY_OUT_HI + (k - 8) as u8
+    }
+}
+
+/// Key (0-based) of output jack `n`, if it is a key output.
+pub fn key_of_jack(n: u8) -> Option<usize> {
+    match n {
+        1..=8 => Some((n - KEY_OUT) as usize),
+        51..=57 => Some((n - KEY_OUT_HI) as usize + 8),
+        _ => None,
+    }
+}
+
+/// Keys and dials a page module has, from its jack numbers.
+pub fn page_size(jacks: impl IntoIterator<Item = u8>) -> (usize, usize) {
+    jacks.into_iter().fold((0, 0), |(k, d), n| {
+        (k + key_of_jack(n).is_some() as usize, d + (DIAL_OUT..DIAL_OUT + DIALS as u8).contains(&n) as usize)
+    })
+}
+
+/// Which kind of hardware a Stream Deck module drives.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeckModel {
+    /// Stream Deck +: 8 keys, 4 dials, touch strip.
+    Plus,
+    /// 15 keys (5 x 3), no dials: Stream Deck MK.2 and the original Stream Deck.
+    Keys15,
+}
+
+/// Module name of the 15-key deck module (assets/modules/StreamDeckMK2).
+pub const MK2_MODULE: &str = "Stream Deck MK.2";
+
+impl DeckModel {
+    /// The model a Stream Deck module drives, from its module name.
+    pub fn of_module(type_name: &str) -> Self {
+        if type_name == MK2_MODULE {
+            DeckModel::Keys15
+        } else {
+            DeckModel::Plus
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            DeckModel::Plus => "Stream Deck +",
+            DeckModel::Keys15 => "Stream Deck MK.2",
+        }
+    }
+    /// For the module's small LCD.
+    pub fn short(self) -> &'static str {
+        match self {
+            DeckModel::Plus => "SD+",
+            DeckModel::Keys15 => "MK.2",
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
 pub enum KeyMode {
@@ -151,7 +217,7 @@ impl PageCfg {
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct DeckCfg {
-    /// Serial of the Stream Deck + this module drives; empty = none, deck left alone.
+    /// Serial of the Stream Deck this module drives; empty = none, deck left alone.
     #[serde(default)]
     pub serial: String,
     /// uid of the Stream Deck Page shown on the deck (0: the first one).
@@ -190,10 +256,25 @@ mod tests {
     #[test]
     fn page_cfg_fills_in() {
         let p = PageCfg::parse("default");
-        assert_eq!((p.keys.len(), p.dials.len(), p.strip.len()), (8, 4, 4));
+        assert_eq!((p.keys.len(), p.dials.len(), p.strip.len()), (15, 4, 4));
         assert_eq!(p.name, "PAGE");
         assert!(p.dials[0].reset_on_press);
         assert_eq!(PageCfg::parse(&p.to_json()), p);
+    }
+
+    #[test]
+    fn key_jacks_round_trip_and_miss_other_jacks() {
+        for k in 0..KEYS {
+            assert_eq!(key_of_jack(key_jack(k)), Some(k));
+        }
+        let keys: Vec<u8> = (0..KEYS).map(key_jack).collect();
+        for other in (DIAL_OUT..DIAL_OUT + 4).chain(PRESS_OUT..PRESS_OUT + 4).chain(STRIP_IN..STRIP_IN + 4).chain([DECK_IN, 200]) {
+            assert!(!keys.contains(&other), "{other}");
+            assert_eq!(key_of_jack(other), None);
+        }
+        let plus = (1..=8).chain(11..=14).chain(21..=24).chain(31..=34).chain([40, 200]);
+        assert_eq!(page_size(plus), (8, 4));
+        assert_eq!(page_size(keys.iter().copied().chain([40, 200])), (15, 0));
     }
 
     #[test]

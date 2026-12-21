@@ -1,0 +1,153 @@
+name = "Stream Deck MK.2 Page"
+description = "One page of a 15-key Stream Deck (MK.2 or the original): 15 keys (push, toggle or go to a page) in its 5 x 3 layout."
+category = "External Connections"
+audio_kind = "deck_page"
+channels = 0
+# Base pixels. Each key sits above its K output, laid out like the deck.
+# K1..K8 are jacks 1..8 and K9..K15 are jacks 51..57 (see deck::key_jack).
+width = 384
+height = 272
+
+[[jacks]]
+label = "K1"
+type = "output"
+x = 52
+y = 86
+jack_id = 1
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K2"
+type = "output"
+x = 122
+y = 86
+jack_id = 2
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K3"
+type = "output"
+x = 192
+y = 86
+jack_id = 3
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K4"
+type = "output"
+x = 262
+y = 86
+jack_id = 4
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K5"
+type = "output"
+x = 332
+y = 86
+jack_id = 5
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K6"
+type = "output"
+x = 52
+y = 162
+jack_id = 6
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K7"
+type = "output"
+x = 122
+y = 162
+jack_id = 7
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K8"
+type = "output"
+x = 192
+y = 162
+jack_id = 8
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K9"
+type = "output"
+x = 262
+y = 162
+jack_id = 51
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K10"
+type = "output"
+x = 332
+y = 162
+jack_id = 52
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K11"
+type = "output"
+x = 52
+y = 238
+jack_id = 53
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K12"
+type = "output"
+x = 122
+y = 238
+jack_id = 54
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K13"
+type = "output"
+x = 192
+y = 238
+jack_id = 55
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K14"
+type = "output"
+x = 262
+y = 238
+jack_id = 56
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "K15"
+type = "output"
+x = 332
+y = 238
+jack_id = 57
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = ""
+type = "input"
+x = 0
+y = 28
+jack_id = 40
+jack_style = 1
+signal = "data"

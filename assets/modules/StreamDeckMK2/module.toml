@@ -1,0 +1,59 @@
+name = "Stream Deck MK.2"
+description = "A 15-key Stream Deck (MK.2 or the original): pick which one, its brightness and the page it shows. Wire its DECK outputs into Stream Deck MK.2 Page modules (one per page)."
+category = "External Connections"
+audio_kind = "stream_deck"
+channels = 0
+
+[[jacks]]
+label = "1"
+type = "output"
+x = 16
+y = 170
+jack_id = 1
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "2"
+type = "output"
+x = 48
+y = 170
+jack_id = 2
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "3"
+type = "output"
+x = 16
+y = 200
+jack_id = 3
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "4"
+type = "output"
+x = 48
+y = 200
+jack_id = 4
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "5"
+type = "output"
+x = 16
+y = 230
+jack_id = 5
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "6"
+type = "output"
+x = 48
+y = 230
+jack_id = 6
+jack_style = 2
+signal = "data"
