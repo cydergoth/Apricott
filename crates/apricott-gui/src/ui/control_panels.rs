@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use apricott_common::control::{self, BoardState, CommandConfig, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig};
+use apricott_common::control::{self, BoardState, CommandConfig, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig, ScriptConfig};
 use apricott_common::id::{JackId, ModuleId};
 use apricott_common::module::{jack_offset, ModuleType};
 use egui::{Color32, Pos2, Rect, Vec2};
@@ -599,6 +599,122 @@ fn command_editor(ui: &mut egui::Ui, id: egui::Id, current: &CommandConfig) -> O
     let save = ui.horizontal(|ui| ui.button("Save").clicked());
     if save.inner || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         ui.memory_mut(|m| m.data.remove::<CommandConfig>(id));
+        Some(edit)
+    } else {
+        ui.memory_mut(|m| m.data.insert_temp(id, edit));
+        None
+    }
+}
+
+// ---- script ----
+
+pub fn draw_script(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState, module_id: ModuleId, rect: Rect) {
+    let s = rect.height() / apricott_common::module::MODULE_H as f32;
+    let Some((uid, raw)) = state.modules.get(module_id).map(|m| (m.uid, m.device_name.clone())) else { return };
+    let orig = ScriptConfig::parse(&raw);
+    let mut cfg = orig.clone();
+    let time = ui.ctx().input(|i| i.time);
+    let art_pos = |x: f32, y: f32| panel::art_pos(rect, x, y);
+    // the service sends a Script's output whether it's wired or not
+    let props = state.data_props.get(&(uid, control::DATA_JACK)).cloned().unwrap_or_default();
+    let get = |id: &str| props.iter().find(|p| p.id == id);
+    let output = get("output").filter(|p| !p.value.is_empty() && p.value != "--");
+    let status = get("status");
+
+    // live output (the name until there is some), click to edit
+    let lcd = super::lcd::lcd_rect(rect);
+    super::lcd::draw(painter, lcd, output.map(|p| p.value.as_str()).unwrap_or(cfg.title()), time);
+    let lr = ui.interact(lcd, egui::Id::new(("script_lcd", module_id)), egui::Sense::click());
+    let popup = egui::Id::new(("script_edit", module_id));
+    let editing = popup.with("edit");
+    if lr.clicked() {
+        ui.memory_mut(|m| {
+            m.data.remove::<ScriptConfig>(editing);
+            m.toggle_popup(popup);
+        });
+    }
+    let mut saved = None;
+    egui::popup_below_widget(ui, popup, &lr, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.set_min_width(380.0);
+        saved = script_editor(ui, editing, &cfg);
+    });
+    if let Some(n) = saved {
+        ui.memory_mut(|m| m.close_popup());
+        cfg = n;
+    }
+    let mut hover = if cfg.cmd.trim().is_empty() { "Click to set the command".to_string() } else { format!("{}\n", cfg.cmd) };
+    for p in &props {
+        hover.push_str(&format!("\n{}: {}", p.id, p.value));
+    }
+    if !cfg.cmd.trim().is_empty() {
+        hover.push_str("\n\nClick to edit");
+    }
+    lr.on_hover_text(hover);
+
+    // interval: click steps up, right-click down
+    let every = Rect::from_center_size(art_pos(32.0, 40.0), Vec2::new(40.0, 14.0) * s);
+    let er = ui.interact(every, egui::Id::new(("script_every", module_id)), egui::Sense::click());
+    panel::draw_button(painter, every, s, er.is_pointer_button_down_on(), true, false, &cfg.every_text(), Color32::WHITE);
+    if er.clicked() {
+        cfg.step_every(true);
+    }
+    if er.secondary_clicked() {
+        cfg.step_every(false);
+    }
+    er.on_hover_text("How often it runs (click: longer, right-click: shorter). MANUAL: only at RUN or a press at IN.");
+    small_text(painter, art_pos(32.0, 50.0), s, "EVERY", Color32::from_gray(150));
+
+    // run now
+    let run = Rect::from_center_size(art_pos(32.0, 88.0), Vec2::new(30.0, 14.0) * s);
+    let (c, _, _) = key_button(ui, painter, egui::Id::new(("script_run", module_id)), run, s, false, "RUN", "Run it now");
+    if c && !cfg.cmd.trim().is_empty() {
+        cfg.test = cfg.test.wrapping_add(1);
+    }
+
+    // the output's level, if it sends one
+    if let Some(level) = output.and_then(|p| p.level) {
+        let bar = Rect::from_center_size(art_pos(32.0, 124.0), Vec2::new(44.0, 5.0) * s);
+        painter.rect_filled(bar, 1.5 * s, Color32::from_gray(30));
+        let mut fill = bar;
+        fill.set_width(bar.width() * level.clamp(0.0, 1.0));
+        painter.rect_filled(fill, 1.5 * s, Color32::from_rgb(240, 160, 60));
+        small_text(painter, art_pos(32.0, 129.0), s, "LEVEL", Color32::from_gray(150));
+    }
+
+    // status: lit when the last run went fine
+    let led = art_pos(32.0, 150.0);
+    let ok = status.and_then(|p| p.on).unwrap_or(false);
+    art::draw_centered(painter, if ok { "led/green-on" } else { "led/off" }, led, s, Color32::WHITE);
+    let st = status.map(|p| p.value.clone()).unwrap_or_else(|| "NOT RUN".into());
+    let col = if ok || st == "NOT RUN" { Color32::from_gray(150) } else { Color32::from_rgb(230, 90, 80) };
+    small_text(painter, led + Vec2::new(0.0, 5.0 * s), s, &st.chars().take(14).collect::<String>(), col);
+
+    if cfg != orig {
+        send_device(state, module_id, cfg.to_json());
+    }
+}
+
+fn script_editor(ui: &mut egui::Ui, id: egui::Id, current: &ScriptConfig) -> Option<ScriptConfig> {
+    let stored: Option<ScriptConfig> = ui.memory(|m| m.data.get_temp(id));
+    let first = stored.is_none();
+    let mut edit = stored.unwrap_or_else(|| current.clone());
+    ui.label("Runs with sh -c; its output goes out of DATA.");
+    egui::Grid::new(id.with("grid")).num_columns(2).show(ui, |ui| {
+        ui.label("Name:");
+        ui.add(egui::TextEdit::singleline(&mut edit.name).hint_text("label for its output (optional)").desired_width(300.0));
+        ui.end_row();
+        ui.label("Command:");
+        let c = ui.add(egui::TextEdit::singleline(&mut edit.cmd).hint_text("e.g. sensors | awk '/Package/ {print $4}'").desired_width(300.0).code_editor());
+        if first {
+            c.request_focus();
+        }
+        ui.end_row();
+    });
+    ui.small("Plain text: the first line is the output, later lines are line2, line3...");
+    ui.small(r#"Or JSON: {"text": "42%", "level": 0.42, "on": true, "temp": "54 C"}"#);
+    let save = ui.horizontal(|ui| ui.button("Save").clicked());
+    if save.inner || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        ui.memory_mut(|m| m.data.remove::<ScriptConfig>(id));
         Some(edit)
     } else {
         ui.memory_mut(|m| m.data.insert_temp(id, edit));

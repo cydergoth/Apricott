@@ -87,6 +87,8 @@ pub struct ControlEngine {
     /// Commands due to run, taken by the main loop: they are started outside
     /// the tick (and never in tests).
     pub runs: Vec<CommandRun>,
+    /// Script modules pressed at IN this tick, taken by the main loop.
+    pub script_presses: Vec<u64>,
     // the state's load count at the last tick
     loads: u64,
     // detector uids currently on, for their lights
@@ -387,6 +389,12 @@ impl ControlEngine {
                     };
                     if !cmd.trim().is_empty() {
                         self.runs.push(CommandRun { uid, title: c.title().to_string(), cmd: cmd.clone(), on: sig.on() });
+                    }
+                }
+                // a press at a Script's IN runs it now (as for a Command in PRESS mode)
+                AudioKind::Script if num == control::SCRIPT_IN => {
+                    if prev.is_some_and(|p| sig.on() && !p.on() || latched.contains(&(uid, num)) && p.on() != sig.on()) {
+                        self.script_presses.push(uid);
                     }
                 }
                 _ => {}
@@ -854,6 +862,25 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(COMMAND_FLASH_MS as u64 + 20));
         e.tick(&mut s);
         assert!(!e.on.contains(&c));
+    }
+
+    #[test]
+    fn script_in_press_asks_for_a_run() {
+        let (mut s, mut e) = setup();
+        let page = add(&mut s, "Stream Deck MK.2 Page", 0);
+        let sc = add(&mut s, "Script", 480);
+        let key = apricott_common::deck::key_jack(0);
+        assert!(cable(&mut s, (page, key), (sc, control::SCRIPT_IN)));
+        e.tick(&mut s);
+        e.tick(&mut s);
+        assert!(e.script_presses.is_empty());
+        e.deck_held.insert((page, key));
+        e.tick(&mut s);
+        assert_eq!(std::mem::take(&mut e.script_presses), vec![sc]);
+        e.tick(&mut s);
+        e.deck_held.clear();
+        e.tick(&mut s);
+        assert!(e.script_presses.is_empty(), "letting go runs nothing");
     }
 
     #[test]

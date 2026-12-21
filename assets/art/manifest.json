@@ -559,6 +559,17 @@
   "texts": [],
   "strokes": []
  },
+ "lcd/glyph-25": {
+  "name": "lcd / glyph %",
+  "w": 10,
+  "h": 14,
+  "ox": 0.0,
+  "oy": 0.0,
+  "vw": 10.0,
+  "vh": 14.0,
+  "texts": [],
+  "strokes": []
+ },
  "lcd/glyph-2f": {
   "name": "lcd / glyph slash",
   "w": 10,

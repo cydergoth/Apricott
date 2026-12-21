@@ -75,6 +75,8 @@ pub struct ServiceState {
     pub data_sent_at: Option<std::time::Instant>,
     /// Hotkey Detectors currently on.
     pub detectors_on: std::collections::BTreeSet<u64>,
+    /// Script modules' last run: stdout and how it ended.
+    pub script_out: std::collections::HashMap<u64, (String, apricott_common::data::ScriptStatus)>,
     /// uids of modules whose device/app is absent right now.
     pub offline: Vec<u64>,
     /// PipeWire mode, not the old ALSA engine.
@@ -116,6 +118,7 @@ impl ServiceState {
             offline: Vec::new(),
             switches_on: Default::default(),
             detectors_on: Default::default(),
+            script_out: Default::default(),
             decks_connected: Default::default(),
             deck_list: Vec::new(),
             levels: Default::default(),
@@ -895,6 +898,7 @@ fn module_to_ipc(m: &ModuleInstance) -> IpcModule {
         AudioKind::AbRouter => "ab_router",
         AudioKind::ControlMerge => "control_merge",
         AudioKind::Command => "command",
+        AudioKind::Script => "script",
         AudioKind::StreamDeck => "stream_deck",
         AudioKind::DeckPage => "deck_page",
     };

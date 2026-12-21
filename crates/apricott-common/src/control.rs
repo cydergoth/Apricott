@@ -389,6 +389,60 @@ impl CommandConfig {
     }
 }
 
+/// Script module: a command whose output is published on the DATA port.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct ScriptConfig {
+    /// Shown on the panel until the script has output.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub cmd: String,
+    /// Run every this many seconds; 0: only on a press at IN or RUN.
+    #[serde(default)]
+    pub every_s: u32,
+    /// Bumped by the panel's RUN button: each change runs it once.
+    #[serde(default)]
+    pub test: u32,
+}
+
+// Script input jack: a press runs it now.
+pub const SCRIPT_IN: u8 = 1;
+/// The intervals the panel steps through (seconds; 0: manual).
+pub const SCRIPT_EVERY: [u32; 10] = [0, 1, 2, 5, 10, 30, 60, 300, 900, 3600];
+
+impl ScriptConfig {
+    pub fn parse(s: &str) -> Self {
+        from_json(s, ScriptConfig::default)
+    }
+    pub fn to_json(&self) -> String {
+        to_json_string(self)
+    }
+    pub fn title(&self) -> &str {
+        if !self.name.trim().is_empty() {
+            self.name.trim()
+        } else if !self.cmd.trim().is_empty() {
+            self.cmd.trim()
+        } else {
+            "NO SCRIPT"
+        }
+    }
+    /// The interval for the panel: MANUAL, 5 S, 1 MIN, 1 H.
+    pub fn every_text(&self) -> String {
+        match self.every_s {
+            0 => "MANUAL".into(),
+            s if s % 3600 == 0 => format!("{} H", s / 3600),
+            s if s % 60 == 0 => format!("{} MIN", s / 60),
+            s => format!("{s} S"),
+        }
+    }
+    /// The next (or previous) interval on the panel's list.
+    pub fn step_every(&mut self, up: bool) {
+        let i = SCRIPT_EVERY.iter().position(|e| *e >= self.every_s).unwrap_or(0);
+        let n = SCRIPT_EVERY.len();
+        self.every_s = SCRIPT_EVERY[if up { (i + 1) % n } else { (i + n - 1) % n }];
+    }
+}
+
 pub fn value_text(v: f32) -> String {
     if v.abs() < 0.005 {
         "0.00".into()

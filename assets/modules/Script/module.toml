@@ -1,0 +1,50 @@
+name = "Script"
+description = "Runs a shell command on a timer (or at a press on IN, or RUN) and sends its output out of DATA and D1-D4 (each carries all of it, one cable each), e.g. to Stream Deck keys. Plain text: the first line is the output, more lines are line2, line3... A JSON object can add a level bar, an on light and named values. Click the display to set the command."
+category = "Control"
+audio_kind = "script"
+channels = 0
+
+[[jacks]]
+label = "D1"
+type = "output"
+x = 16
+y = 184
+jack_id = 201
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D2"
+type = "output"
+x = 48
+y = 184
+jack_id = 202
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D3"
+type = "output"
+x = 16
+y = 210
+jack_id = 203
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D4"
+type = "output"
+x = 48
+y = 210
+jack_id = 204
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "IN"
+type = "input"
+x = 32
+y = 236
+jack_id = 1
+jack_style = 1
+signal = "control"

@@ -118,6 +118,96 @@ fn yes_no(b: bool) -> &'static str {
     }
 }
 
+/// How a Script module's run ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScriptStatus {
+    Running,
+    Ok,
+    Exit(i32),
+    Killed,
+    Timeout,
+    Failed(String),
+}
+
+impl ScriptStatus {
+    fn prop(&self) -> Prop {
+        let (text, ok) = match self {
+            ScriptStatus::Running => ("RUNNING".to_string(), true),
+            ScriptStatus::Ok => ("OK".to_string(), true),
+            ScriptStatus::Exit(c) => (format!("EXIT {c}"), false),
+            ScriptStatus::Killed => ("KILLED".to_string(), false),
+            ScriptStatus::Timeout => ("TIMEOUT".to_string(), false),
+            ScriptStatus::Failed(e) => (format!("FAILED: {e}"), false),
+        };
+        Prop { on: Some(ok), ..prop("status", "Status", text) }
+    }
+}
+
+// the most props one script publishes, and the longest value kept
+const SCRIPT_MAX_PROPS: usize = 16;
+const SCRIPT_MAX_VALUE: usize = 200;
+
+fn clip(s: &str) -> String {
+    s.trim().chars().take(SCRIPT_MAX_VALUE).collect()
+}
+
+fn json_text(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) => Some(clip(s)),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(yes_no(*b).to_string()),
+        _ => None,
+    }
+}
+
+// {"text": .., "level": 0..1, "on": bool} or a bare string / number / bool
+fn json_prop(id: &str, label: &str, v: &serde_json::Value) -> Option<Prop> {
+    if let serde_json::Value::Object(o) = v {
+        let level = o.get("level").and_then(|l| l.as_f64()).filter(|l| l.is_finite()).map(|l| (l as f32).clamp(0.0, 1.0));
+        let on = o.get("on").and_then(|b| b.as_bool());
+        let text = o.get("text").and_then(json_text).unwrap_or_default();
+        let label = o.get("label").and_then(|l| l.as_str()).map(clip).unwrap_or_else(|| label.to_string());
+        if text.is_empty() && level.is_none() && on.is_none() {
+            return None;
+        }
+        return Some(Prop { level, on, ..prop(id, label, text) });
+    }
+    let text = json_text(v)?;
+    let on = v.as_bool();
+    Some(Prop { on, ..prop(id, label, text) })
+}
+
+/// What a Script module publishes for a run's stdout.
+///
+/// Plain text: the first line is `output`, the next ones `line2`, `line3`...
+/// A JSON object: `text`, `level` (0..1) and `on` make `output`; every other
+/// key is a property of its own, a string / number / bool or an object with
+/// `text`, `level`, `on` and `label`. A `status` property is always added.
+pub fn script_props(title: &str, stdout: &str, status: &ScriptStatus) -> Vec<Prop> {
+    let mut v = Vec::new();
+    let trimmed = stdout.trim();
+    let json = trimmed.starts_with('{').then(|| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(trimmed).ok()).flatten();
+    if let Some(o) = json {
+        let main: serde_json::Map<String, serde_json::Value> =
+            o.iter().filter(|(k, _)| matches!(k.as_str(), "text" | "level" | "on")).map(|(k, v)| (k.clone(), v.clone())).collect();
+        v.push(json_prop("output", title, &serde_json::Value::Object(main)).unwrap_or_else(|| prop("output", title, "")));
+        for (k, val) in o.iter().filter(|(k, _)| !matches!(k.as_str(), "text" | "level" | "on" | "status")) {
+            if let Some(p) = json_prop(k, k, val) {
+                v.push(p);
+            }
+        }
+    } else {
+        let mut lines = trimmed.lines().map(str::trim).filter(|l| !l.is_empty());
+        v.push(prop("output", title, lines.next().map(clip).unwrap_or_default()));
+        for (i, l) in lines.enumerate() {
+            v.push(prop(format!("line{}", i + 2), format!("Line {}", i + 2), clip(l)));
+        }
+    }
+    v.truncate(SCRIPT_MAX_PROPS - 1);
+    v.push(status.prop());
+    v
+}
+
 pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
     let mut v = Vec::new();
     let dev = m.device_name.trim();
@@ -164,6 +254,12 @@ pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
         AudioKind::ControlMerge => {
             let on = (ctx.on)(m.uid);
             v.push(Prop { on: Some(on), ..prop("on", "Signal", yes_no(on)) });
+        }
+        // the live output comes from the service (script_props); this is before any run
+        AudioKind::Script => {
+            let c = control::ScriptConfig::parse(&m.device_name);
+            v.push(prop("output", c.title(), "--"));
+            v.push(Prop { on: Some(false), ..prop("status", "Status", "NOT RUN") });
         }
         AudioKind::Command => {
             let c = control::CommandConfig::parse(&m.device_name);
@@ -325,5 +421,51 @@ mod tests {
         let ids: Vec<&str> = p.iter().map(|p| p.id.as_str()).collect();
         assert!(ids.contains(&"c1.mute") && ids.contains(&"master.level"));
         assert_eq!(p.iter().find(|p| p.id == "c0.level").unwrap().value, "0.0 dB");
+    }
+}
+
+#[cfg(test)]
+mod script_tests {
+    use super::*;
+
+    fn get<'a>(v: &'a [Prop], id: &str) -> &'a Prop {
+        v.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no {id} in {v:?}"))
+    }
+
+    #[test]
+    fn plain_text_lines() {
+        let v = script_props("CPU", "  42%\n\nsecond line\nthird\n", &ScriptStatus::Ok);
+        assert_eq!(get(&v, "output").value, "42%");
+        assert_eq!(get(&v, "output").label, "CPU");
+        assert_eq!(get(&v, "line2").value, "second line");
+        assert_eq!(get(&v, "line3").value, "third");
+        assert_eq!(get(&v, "status").value, "OK");
+        assert_eq!(get(&v, "status").on, Some(true));
+    }
+
+    #[test]
+    fn json_object() {
+        let out = r#"{"text": "23%", "level": 1.7, "temp": "54 C", "fan": {"text": "1200", "level": 0.4, "label": "Fan rpm"}, "vpn": true, "skip": [1]}"#;
+        let v = script_props("Sys", out, &ScriptStatus::Exit(2));
+        let o = get(&v, "output");
+        assert_eq!((o.value.as_str(), o.level), ("23%", Some(1.0)), "level clamped");
+        assert_eq!(get(&v, "temp").value, "54 C");
+        let f = get(&v, "fan");
+        assert_eq!((f.value.as_str(), f.level, f.label.as_str()), ("1200", Some(0.4), "Fan rpm"));
+        assert_eq!(get(&v, "vpn").on, Some(true));
+        assert!(!v.iter().any(|p| p.id == "skip"), "arrays are left out");
+        assert_eq!(get(&v, "status").value, "EXIT 2");
+        assert_eq!(get(&v, "status").on, Some(false));
+    }
+
+    #[test]
+    fn broken_json_is_text_and_sizes_are_capped() {
+        let v = script_props("X", "{not json", &ScriptStatus::Ok);
+        assert_eq!(get(&v, "output").value, "{not json");
+        let many: String = (0..40).map(|i| format!("{}\n", "y".repeat(500 + i))).collect();
+        let v = script_props("X", &many, &ScriptStatus::Ok);
+        assert_eq!(v.len(), SCRIPT_MAX_PROPS);
+        assert_eq!(v.last().unwrap().id, "status");
+        assert_eq!(get(&v, "output").value.chars().count(), SCRIPT_MAX_VALUE);
     }
 }
