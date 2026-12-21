@@ -10,20 +10,30 @@ pub type KeyRef = (u64, u8);
 /// A key event: (module uid, key slot, pressed?).
 pub type KeyEvent = (u64, u8, bool);
 
+/// What the registration thread is asked to do.
+enum Cmd {
+    /// These are the shortcuts wanted now.
+    Configure(BTreeMap<KeyRef, String>),
+    /// kglobalaccel restarted (it lives in KWin, so a KWin restart does it) and
+    /// forgot that we're present: register everything again.
+    Reregister,
+}
+
 pub struct Hotkeys {
-    config_tx: mpsc::Sender<BTreeMap<KeyRef, String>>,
+    config_tx: mpsc::Sender<Cmd>,
     events: mpsc::Receiver<KeyEvent>,
     last: BTreeMap<KeyRef, String>,
 }
 
 impl Hotkeys {
     pub fn spawn() -> Self {
-        let (config_tx, config_rx) = mpsc::channel::<BTreeMap<KeyRef, String>>();
+        let (config_tx, config_rx) = mpsc::channel::<Cmd>();
         let (ev_tx, events) = mpsc::channel();
+        let restart_tx = config_tx.clone();
         std::thread::Builder::new()
             .name("apricott-hotkeys".into())
             .spawn(move || {
-                if let Err(e) = run(config_rx, ev_tx) {
+                if let Err(e) = run(config_rx, restart_tx, ev_tx) {
                     log::error!("global hotkeys unavailable: {e}");
                 }
             })
@@ -35,7 +45,7 @@ impl Hotkeys {
     pub fn configure(&mut self, wanted: BTreeMap<KeyRef, String>) {
         if wanted != self.last {
             self.last = wanted.clone();
-            let _ = self.config_tx.send(wanted);
+            let _ = self.config_tx.send(Cmd::Configure(wanted));
         }
     }
 
@@ -66,9 +76,40 @@ fn action_id(k: KeyRef) -> Vec<String> {
     vec![COMPONENT.into(), action(k), "Apricott".into(), what]
 }
 
-fn run(config_rx: mpsc::Receiver<BTreeMap<KeyRef, String>>, ev_tx: mpsc::Sender<KeyEvent>) -> zbus::Result<()> {
+fn run(config_rx: mpsc::Receiver<Cmd>, restart_tx: mpsc::Sender<Cmd>, ev_tx: mpsc::Sender<KeyEvent>) -> zbus::Result<()> {
     let conn = zbus::blocking::Connection::session()?;
     let accel = zbus::blocking::Proxy::new(&conn, "org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel")?;
+
+    // watcher: a new owner of org.kde.kglobalaccel means it restarted and lost our registrations
+    let watch_conn = conn.clone();
+    std::thread::Builder::new()
+        .name("apricott-hotkey-owner".into())
+        .spawn(move || {
+            let rule = match zbus::MatchRule::builder()
+                .msg_type(zbus::message::Type::Signal)
+                .sender("org.freedesktop.DBus")
+                .and_then(|b| b.interface("org.freedesktop.DBus"))
+                .and_then(|b| b.member("NameOwnerChanged"))
+                .and_then(|b| b.add_arg("org.kde.kglobalaccel"))
+            {
+                Ok(b) => b.build(),
+                Err(e) => return log::error!("kglobalaccel watch rule: {e}"),
+            };
+            let iter = match zbus::blocking::MessageIterator::for_match_rule(rule, &watch_conn, Some(8)) {
+                Ok(i) => i,
+                Err(e) => return log::error!("kglobalaccel watcher: {e}"),
+            };
+            for msg in iter.flatten() {
+                let Ok((_name, _old, new)) = msg.body().deserialize::<(String, String, String)>() else { continue };
+                if !new.is_empty() {
+                    log::info!("kglobalaccel restarted; registering hotkeys again");
+                    if restart_tx.send(Cmd::Reregister).is_err() {
+                        return;
+                    }
+                }
+            }
+        })
+        .ok();
 
     // listener: press/release signals of our component
     let listen_conn = conn.clone();
@@ -103,11 +144,19 @@ fn run(config_rx: mpsc::Receiver<BTreeMap<KeyRef, String>>, ev_tx: mpsc::Sender<
         .ok();
 
     let mut registered: BTreeMap<KeyRef, String> = BTreeMap::new();
-    for wanted in config_rx {
-        for (uid, _) in registered.iter().filter(|(u, c)| wanted.get(u) != Some(c)) {
-            let _: zbus::Result<bool> = accel.call("unregister", &(COMPONENT, action(*uid)));
+    let mut wanted: BTreeMap<KeyRef, String> = BTreeMap::new();
+    for cmd in config_rx {
+        match cmd {
+            Cmd::Configure(w) => {
+                for (uid, _) in registered.iter().filter(|(u, c)| w.get(u) != Some(c)) {
+                    let _: zbus::Result<bool> = accel.call("unregister", &(COMPONENT, action(*uid)));
+                }
+                registered.retain(|u, c| w.get(u) == Some(c));
+                wanted = w;
+            }
+            // the new kglobalaccel knows none of ours as present
+            Cmd::Reregister => registered.clear(),
         }
-        registered.retain(|u, c| wanted.get(u) == Some(c));
         for (uid, combo) in &wanted {
             if registered.contains_key(uid) {
                 continue;
