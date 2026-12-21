@@ -966,17 +966,23 @@ fn configure_stream(st: &Rc<RefCell<State>>, id: u32, enum_format: &pw::spa::pod
 fn check_volume(st: &Rc<RefCell<State>>, id: u32, props: &pw::spa::pod::Pod) {
     use pw::spa::pod::{deserialize::PodDeserializer, Value, ValueArray};
     let Ok((_, Value::Object(obj))) = PodDeserializer::deserialize_any_from(props.as_bytes()) else { return };
-    let Some(vols) = obj.properties.iter().find(|p| p.key == pw::spa::sys::SPA_PROP_channelVolumes).and_then(|p| match &p.value {
+    let vols = obj.properties.iter().find(|p| p.key == pw::spa::sys::SPA_PROP_channelVolumes).and_then(|p| match &p.value {
         Value::ValueArray(ValueArray::Float(v)) => Some(v.clone()),
         _ => None,
-    }) else {
-        return;
-    };
+    });
+    // muted from outside (Plasma's mute key mutes every sink): ours carry the rack's
+    // audio, and their volume is all the rack sets, so they are never left muted
+    let muted = obj.properties.iter().any(|p| p.key == pw::spa::sys::SPA_PROP_mute && matches!(p.value, Value::Bool(true)));
     let mut s = st.borrow_mut();
     let Some(name) = s.graph.nodes.get(&id).map(|n| n.name().to_string()) else { return };
     let Some(want) = s.virt_volume.get(&name).copied() else { return };
-    if vols.iter().any(|v| (v - want).abs() > 0.001) {
-        log::debug!("{name}: volume is {vols:?}, not {want}; setting it again");
+    let drifted = vols.as_ref().is_some_and(|v| v.iter().any(|v| (v - want).abs() > 0.001));
+    if drifted || muted {
+        if muted {
+            log::info!("{name}: muted from outside; unmuting it");
+        } else {
+            log::debug!("{name}: volume is {vols:?}, not {want}; setting it again");
+        }
         s.virt_volume.remove(&name);
         s.dirty = true;
     }
@@ -988,7 +994,10 @@ fn channel_volumes_pod(vol: f32) -> Option<Vec<u8>> {
     let obj = Object {
         type_: pw::spa::sys::SPA_TYPE_OBJECT_Props,
         id: pw::spa::sys::SPA_PARAM_Props,
-        properties: vec![Property::new(pw::spa::sys::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(vec![vol, vol])))],
+        properties: vec![
+            Property::new(pw::spa::sys::SPA_PROP_channelVolumes, Value::ValueArray(ValueArray::Float(vec![vol, vol]))),
+            Property::new(pw::spa::sys::SPA_PROP_mute, Value::Bool(false)),
+        ],
     };
     let (cursor, _) =
         pw::spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj)).ok()?;
