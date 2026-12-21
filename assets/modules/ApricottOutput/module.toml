@@ -1,5 +1,5 @@
 name = "Apricott Output"
-description = "Every app without its own App Source. Apps see it as the \"Apricott\" output device (the system default)."
+description = "Every app without its own App Source. Apps see it as the \"Apricott\" output device (the system default). VOL sends the desktop's master volume (the volume keys, the panel's slider): wire it into a Control Board's master COMP and that fader follows it; while VOL is wired the device leaves its own volume out, so nothing is turned down twice."
 category = "Inputs / Sources"
 audio_kind = "apricott_output"
 channels = 2
@@ -19,3 +19,12 @@ x = 48
 y = 95
 jack_id = 2
 jack_style = 2
+
+[[jacks]]
+label = "VOL"
+type = "output"
+x = 32
+y = 150
+jack_id = 10
+jack_style = 2
+signal = "control"

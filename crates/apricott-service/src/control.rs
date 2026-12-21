@@ -153,6 +153,15 @@ impl ControlEngine {
                 AudioKind::CompositeController => {
                     out.insert(m.uid, Signal::Value(CompositeConfig::parse(&m.device_name).value));
                 }
+                // VOL: the desktop's master volume (Apricott Output's own), once known
+                AudioKind::ApricottOutput => {
+                    if let Some(d) = state.dev_info.get(apricott_sm::graph::VIRTUAL_OUTPUT) {
+                        if let Some(vol) = d.volume {
+                            let v = control::desktop_volume_to_composite(vol, d.mute.unwrap_or(false));
+                            jack_out.insert((m.uid, control::OUTPUT_VOL), Signal::Value(v));
+                        }
+                    }
+                }
                 AudioKind::DeckPage => {
                     // per-jack outputs (keys, dial values, dial presses)
                     let p = apricott_common::deck::PageCfg::parse(&m.device_name);
@@ -590,6 +599,34 @@ mod tests {
             e.tick(&mut s);
         }
         assert!(side_b(&s, r));
+    }
+
+    #[test]
+    fn desktop_volume_drives_a_board_master() {
+        let (mut s, mut e) = setup();
+        let ao = add(&mut s, "Apricott Output", 0);
+        let b = add(&mut s, "Control Board 2", 160);
+        assert!(cable(&mut s, (ao, control::OUTPUT_VOL), (b, control::board_jack(control::MASTER_COL, control::ROLE_COMP))));
+        let vol = |s: &mut ServiceState, v: f32, mute: bool| {
+            s.dev_info.insert(
+                apricott_sm::graph::VIRTUAL_OUTPUT.into(),
+                apricott_common::data::DevInfo { volume: Some(v), mute: Some(mute), ..Default::default() },
+            );
+        };
+        // not known yet: the master stays where it is
+        let before = board(&s, b).master;
+        e.tick(&mut s);
+        assert_eq!(board(&s, b).master, before);
+        vol(&mut s, 1.0, false);
+        e.tick(&mut s);
+        assert!((board(&s, b).master - control::UNITY_POS).abs() < 1e-6, "100% is unity");
+        vol(&mut s, 0.5, false);
+        e.tick(&mut s);
+        let db = control::pos_to_db(board(&s, b).master).unwrap();
+        assert!((db - 20.0 * 0.125f32.log10()).abs() < 0.01, "the same gain as the desktop's 50%: {db}");
+        vol(&mut s, 0.5, true);
+        e.tick(&mut s);
+        assert_eq!(board(&s, b).master, 0.0, "muted");
     }
 
     #[test]

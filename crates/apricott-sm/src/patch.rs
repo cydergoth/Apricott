@@ -21,6 +21,11 @@ pub struct Patch {
     /// Input port to keep active on a capture device: node.name -> route name.
     #[serde(default)]
     pub input_ports: BTreeMap<String, String>,
+    /// Apricott Output's volume (the desktop's master volume) stays out of
+    /// what it passes on: something in the rack applies it instead. Off, the
+    /// device applies its own volume as usual.
+    #[serde(default)]
+    pub output_volume_elsewhere: bool,
 }
 
 /// A named virtual device Apricott creates (node.name starts "apricott_vdev_").
@@ -135,6 +140,7 @@ pub fn is_managed(n: &Node) -> bool {
     (n.is_app_playback() || n.is_app_capture())
         && n.get("stream.monitor") != Some("true")
         && n.get("node.link-group").is_none()
+        && n.get("apricott.keepalive") != Some("true")
 }
 
 /// The sink a requested capture target names, plain or as `<sink>.monitor`.

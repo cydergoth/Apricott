@@ -135,6 +135,12 @@ struct State {
     virt_requested: BTreeMap<String, (pw::node::Node, Instant)>,
     // volume last applied to each virtual device (amplifier gain)
     virt_volume: BTreeMap<String, f32>,
+    // Apricott Output: its channel volumes and mute as last seen, and the
+    // monitor mode last sent to it (node id, volume applied elsewhere)
+    main_out_props: Option<(Vec<f32>, bool)>,
+    main_out_mode: Option<(u32, bool)>,
+    // silent stream into Apricott Output while the rack applies its volume
+    keepalive: Option<(pw::stream::StreamRc, pw::stream::StreamListener<()>)>,
     // last reported fallback routes, so each change is logged once
     last_fallback: Vec<(u32, u32)>,
     // streams we've given ports to (PortConfig sent)
@@ -209,6 +215,9 @@ pub fn run(
         last_apps: None,
         virt_requested: BTreeMap::new(),
         virt_volume: BTreeMap::new(),
+        main_out_props: None,
+        main_out_mode: None,
+        keepalive: None,
         last_fallback: Vec::new(),
         configured: BTreeSet::new(),
         meters_wanted: BTreeSet::new(),
@@ -260,9 +269,11 @@ pub fn run(
                                 // amp/fader devices: watch their volume, something can reset it
                                 let is_amp = s.graph.nodes[&id].name().starts_with("apricott_amp_");
                                 // devices: their volume, mute and format
+                                // and Apricott Output: its volume is the desktop's master volume
                                 let is_dev = {
                                     let n = &s.graph.nodes[&id];
-                                    (n.is_sink() || n.is_source()) && !n.name().starts_with("apricott_")
+                                    (n.is_sink() || n.is_source())
+                                        && (!n.name().starts_with("apricott_") || n.name() == crate::graph::VIRTUAL_OUTPUT)
                                 };
                                 let listener = proxy
                                     .add_listener_local()
@@ -609,6 +620,7 @@ pub fn run(
                         ensure_virtual_devices(&mut s, &core_tick, &reg_tick, patch);
                     }
                     ensure_meters(&mut s, &core_tick);
+                    ensure_keepalive(&mut s, &core_tick, patch.output_volume_elsewhere);
                     enforce_metadata(&mut s, patch);
                     enforce_ports(&mut s, patch);
                     // one log line per node pair, not per port
@@ -770,6 +782,71 @@ fn ensure_virtual_devices(s: &mut State, core: &pw::core::CoreRc, reg: &pw::regi
             log::debug!("volume {} -> {vol}: node not bound yet", v.name);
         }
     }
+    apply_main_out_mode(s, patch.output_volume_elsewhere);
+}
+
+// Apricott Output passes its volume (the desktop's master volume) on to its
+// monitor, which feeds the rack, unless something in the rack applies it
+// instead. Switched live through its monitor.channel-volumes param; then the
+// monitor's own volumes are set so the change takes effect at once.
+fn apply_main_out_mode(s: &mut State, elsewhere: bool) {
+    let Some(id) = s.graph.nodes.values().find(|n| n.name() == crate::graph::VIRTUAL_OUTPUT).map(|n| n.id) else { return };
+    if s.main_out_mode == Some((id, elsewhere)) {
+        return;
+    }
+    let Some((proxy, _)) = s.bound.get(&id) else { return };
+    // its volume must be known first: switching back re-sends it, and a guess would
+    // change the desktop's volume
+    let Some((vols, mute)) = s.main_out_props.clone() else { return };
+    let pods = [
+        props_pod(vec![(
+            pw::spa::sys::SPA_PROP_params,
+            pw::spa::pod::Value::Struct(vec![
+                pw::spa::pod::Value::String("monitor.channel-volumes".into()),
+                pw::spa::pod::Value::Bool(!elsewhere),
+            ]),
+        )]),
+        if elsewhere {
+            // the monitor at unity, unmuted: the rack does volume and mute
+            monitor_pod(&vec![1.0; vols.len().max(2)], false)
+        } else {
+            // the device's own volume again: re-send it so the monitor follows
+            props_pod(vec![
+                (pw::spa::sys::SPA_PROP_channelVolumes, pw::spa::pod::Value::ValueArray(pw::spa::pod::ValueArray::Float(vols.clone()))),
+                (pw::spa::sys::SPA_PROP_mute, pw::spa::pod::Value::Bool(mute)),
+            ])
+        },
+    ];
+    for bytes in pods.into_iter().flatten() {
+        if let Some(pod) = pw::spa::pod::Pod::from_bytes(&bytes) {
+            proxy.set_param(pw::spa::param::ParamType::Props, 0, pod);
+        }
+    }
+    log::info!(
+        "Apricott Output: {}",
+        if elsewhere { "its volume is applied in the rack (its own volume stays out)" } else { "applies its own volume" }
+    );
+    s.main_out_mode = Some((id, elsewhere));
+}
+
+fn props_pod(props: Vec<(u32, pw::spa::pod::Value)>) -> Option<Vec<u8>> {
+    use pw::spa::pod::{Object, Property, Value};
+    let obj = Object {
+        type_: pw::spa::sys::SPA_TYPE_OBJECT_Props,
+        id: pw::spa::sys::SPA_PARAM_Props,
+        properties: props.into_iter().map(|(k, v)| Property::new(k, v)).collect(),
+    };
+    let (cursor, _) =
+        pw::spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &Value::Object(obj)).ok()?;
+    Some(cursor.into_inner())
+}
+
+fn monitor_pod(vols: &[f32], mute: bool) -> Option<Vec<u8>> {
+    use pw::spa::pod::{Value, ValueArray};
+    props_pod(vec![
+        (pw::spa::sys::SPA_PROP_monitorVolumes, Value::ValueArray(ValueArray::Float(vols.to_vec()))),
+        (pw::spa::sys::SPA_PROP_monitorMute, Value::Bool(mute)),
+    ])
 }
 
 // send device / app lists when they change
@@ -1000,9 +1077,27 @@ fn device_param(st: &Rc<RefCell<State>>, id: u32, kind: pw::spa::param::ParamTyp
     use pw::spa::pod::{deserialize::PodDeserializer, Value, ValueArray};
     let Ok((_, Value::Object(obj))) = PodDeserializer::deserialize_any_from(pod.as_bytes()) else { return };
     let mut s = st.borrow_mut();
-    let Some(name) = s.graph.nodes.get(&id).filter(|n| (n.is_sink() || n.is_source()) && !n.name().starts_with("apricott_")).map(|n| n.name().to_string()) else {
+    let Some(name) = s
+        .graph
+        .nodes
+        .get(&id)
+        .filter(|n| (n.is_sink() || n.is_source()) && (!n.name().starts_with("apricott_") || n.name() == crate::graph::VIRTUAL_OUTPUT))
+        .map(|n| n.name().to_string())
+    else {
         return;
     };
+    if name == crate::graph::VIRTUAL_OUTPUT && kind == pw::spa::param::ParamType::Props {
+        let vols = obj.properties.iter().find(|p| p.key == pw::spa::sys::SPA_PROP_channelVolumes).and_then(|p| match &p.value {
+            Value::ValueArray(ValueArray::Float(v)) if !v.is_empty() => Some(v.clone()),
+            _ => None,
+        });
+        let mute = obj.properties.iter().find(|p| p.key == pw::spa::sys::SPA_PROP_mute).and_then(|p| match p.value {
+            Value::Bool(b) => Some(b),
+            _ => None,
+        });
+        let old = s.main_out_props.clone().unwrap_or((vec![1.0, 1.0], false));
+        s.main_out_props = Some((vols.unwrap_or(old.0), mute.unwrap_or(old.1)));
+    }
     let e = s.dev_state.entry(name).or_default();
     for p in &obj.properties {
         if kind == pw::spa::param::ParamType::Props {
@@ -1188,6 +1283,93 @@ fn check_ports(s: &mut State) {
 
 // node.group of all our virtual devices
 const APRICOTT_GROUP: &str = "apricott";
+
+const KEEPALIVE: &str = "apricott_keepalive";
+
+// While the rack applies the desktop's volume, a silent stream plays into
+// Apricott Output. Plasma's volume keys change a playing output before the
+// default one, and apps reach the rack through App Sources, not Apricott
+// Output; left idle, the keys would turn a sound card up and down instead.
+fn ensure_keepalive(s: &mut State, core: &pw::core::CoreRc, want: bool) {
+    if !want {
+        if let Some((stream, _)) = s.keepalive.take() {
+            let _ = stream.disconnect();
+            log::info!("Apricott Output keepalive stopped");
+        }
+        return;
+    }
+    if s.keepalive.is_none() {
+        let props = pw::properties::properties! {
+            *pw::keys::MEDIA_TYPE => "Audio",
+            *pw::keys::MEDIA_CATEGORY => "Playback",
+            *pw::keys::MEDIA_ROLE => "DSP",
+            *pw::keys::APP_NAME => "Apricott",
+            "node.name" => KEEPALIVE,
+            "node.description" => "Apricott (silence: keeps the volume keys on Apricott Output)",
+            "node.autoconnect" => "false",
+            "node.dont-reconnect" => "true",
+            "apricott.keepalive" => "true"
+        };
+        let Ok(stream) = pw::stream::StreamRc::new(core.clone(), KEEPALIVE, props) else { return };
+        let listener = stream
+            .add_local_listener_with_user_data(())
+            .process(|stream, _| {
+                let Some(mut buffer) = stream.dequeue_buffer() else { return };
+                let Some(d) = buffer.datas_mut().first_mut() else { return };
+                let mut n = 0;
+                if let Some(bytes) = d.data() {
+                    n = bytes.len() / 8 * 8;
+                    bytes[..n].fill(0);
+                }
+                let c = d.chunk_mut();
+                *c.offset_mut() = 0;
+                *c.stride_mut() = 8;
+                *c.size_mut() = n as u32;
+            })
+            .register();
+        let Ok(listener) = listener else { return };
+        let mut info = pw::spa::param::audio::AudioInfoRaw::new();
+        info.set_format(pw::spa::param::audio::AudioFormat::F32LE);
+        info.set_channels(2);
+        let mut pos = [0u32; pw::spa::param::audio::MAX_CHANNELS];
+        pos[0] = pw::spa::sys::SPA_AUDIO_CHANNEL_FL;
+        pos[1] = pw::spa::sys::SPA_AUDIO_CHANNEL_FR;
+        info.set_position(pos);
+        let obj = pw::spa::pod::Object {
+            type_: pw::spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+            id: pw::spa::param::ParamType::EnumFormat.as_raw(),
+            properties: info.into(),
+        };
+        let Ok((cur, _)) = pw::spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &pw::spa::pod::Value::Object(obj)) else { return };
+        let bytes = cur.into_inner();
+        let Some(pod) = pw::spa::pod::Pod::from_bytes(&bytes) else { return };
+        if let Err(e) = stream.connect(pw::spa::utils::Direction::Output, None, pw::stream::StreamFlags::MAP_BUFFERS, &mut [pod]) {
+            log::warn!("Apricott Output keepalive: connect: {e}");
+            return;
+        }
+        log::info!("Apricott Output keepalive started (silence, so the volume keys act on it)");
+        s.keepalive = Some((stream, listener));
+    }
+    // link it to Apricott Output's inputs
+    let (Some(k), Some(ao)) = (s.graph.node_by_name(KEEPALIVE), s.graph.node_by_name(crate::graph::VIRTUAL_OUTPUT)) else { return };
+    let pairs = patch::pair_ports(&s.graph.ports_of(k.id, "out"), &s.graph.ports_of(ao.id, "in"));
+    for (o, i) in pairs {
+        if s.graph.links.values().any(|l| (l.out_port, l.in_port) == (o, i)) || s.pending.contains_key(&(o, i)) {
+            continue;
+        }
+        let (Some(op), Some(ip)) = (s.graph.ports.get(&o), s.graph.ports.get(&i)) else { continue };
+        let props = pw::properties::properties! {
+            "link.output.node" => op.node.to_string(),
+            "link.output.port" => o.to_string(),
+            "link.input.node" => ip.node.to_string(),
+            "link.input.port" => i.to_string(),
+            "object.linger" => "true"
+        };
+        if let Ok(link) = core.create_object::<pw::link::Link>("link-factory", &props) {
+            s.pending.insert((o, i), (link, Instant::now()));
+        }
+    }
+}
 
 // node.name of the meter stream on node `target`
 fn meter_name(target: &str) -> String {
