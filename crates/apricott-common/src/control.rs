@@ -346,6 +346,49 @@ impl MergeConfig {
     }
 }
 
+/// Command module: shell commands run by its control input.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct CommandConfig {
+    /// Shown on the panel instead of the command.
+    #[serde(default)]
+    pub name: String,
+    /// Run on each press (or, in on/off mode, when the input turns on).
+    #[serde(default)]
+    pub cmd_on: String,
+    /// On/off mode: run when the input turns off.
+    #[serde(default)]
+    pub cmd_off: String,
+    /// On/off mode: cmd_on at an on edge, cmd_off at an off edge.
+    /// Otherwise each press runs cmd_on.
+    #[serde(default)]
+    pub on_off: bool,
+    /// Bumped by the panel's TEST button: each change runs cmd_on once.
+    #[serde(default)]
+    pub test: u32,
+}
+
+// Command input jack.
+pub const COMMAND_IN: u8 = 1;
+
+impl CommandConfig {
+    pub fn parse(s: &str) -> Self {
+        from_json(s, CommandConfig::default)
+    }
+    pub fn to_json(&self) -> String {
+        to_json_string(self)
+    }
+    /// What the panel shows: the name, else the press command.
+    pub fn title(&self) -> &str {
+        if !self.name.trim().is_empty() {
+            self.name.trim()
+        } else if !self.cmd_on.trim().is_empty() {
+            self.cmd_on.trim()
+        } else {
+            "NO COMMAND"
+        }
+    }
+}
+
 pub fn value_text(v: f32) -> String {
     if v.abs() < 0.005 {
         "0.00".into()

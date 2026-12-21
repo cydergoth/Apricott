@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
-use apricott_common::control::{self, BoardState, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig};
+use apricott_common::control::{self, BoardState, CommandConfig, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig};
 use apricott_common::jack::SignalKind;
 use apricott_common::module::AudioKind;
 use apricott_sm::patch::Patch;
@@ -32,6 +32,19 @@ impl Signal {
         }
     }
 }
+
+/// A shell command a Command module wants run.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CommandRun {
+    pub uid: u64,
+    pub title: String,
+    pub cmd: String,
+    /// The input's state that ran it: on for a press, off for an off edge.
+    pub on: bool,
+}
+
+// how long a Command module's light stays on after it runs
+const COMMAND_FLASH_MS: u128 = 300;
 
 #[derive(Default)]
 struct Detector {
@@ -68,6 +81,12 @@ pub struct ControlEngine {
     sending: HashSet<Jack>,
     // toggle-mode merges: the fade of the press that last flipped each one
     merge_fades: HashMap<u64, f32>,
+    // Command modules: the TEST count last seen, and when each last ran (its light)
+    command_tests: HashMap<u64, u32>,
+    command_ran: HashMap<u64, Instant>,
+    /// Commands due to run, taken by the main loop: they are started outside
+    /// the tick (and never in tests).
+    pub runs: Vec<CommandRun>,
     // the state's load count at the last tick
     loads: u64,
     // detector uids currently on, for their lights
@@ -130,6 +149,7 @@ impl ControlEngine {
             self.toggles.clear();
             self.sides.clear();
             self.sending.clear();
+            self.command_tests.clear();
         }
 
         // ---- outputs ----
@@ -352,9 +372,43 @@ impl ControlEngine {
                     c.press(num - control::COMPOSITE_UP);
                     composite_sets.push((uid, c.to_json()));
                 }
+                // a press runs the command: an on edge, or any change from a toggle
+                // key (each of its presses is one). On/off mode runs one command at
+                // each edge. A signal already there at start or load runs nothing.
+                AudioKind::Command if num == control::COMMAND_IN => {
+                    let Some(prev) = prev.filter(|p| p.on() != sig.on()) else { continue };
+                    let c = CommandConfig::parse(&m.device_name);
+                    let cmd = if c.on_off {
+                        if sig.on() { &c.cmd_on } else { &c.cmd_off }
+                    } else if sig.on() && !prev.on() || latched.contains(&(uid, num)) {
+                        &c.cmd_on
+                    } else {
+                        continue;
+                    };
+                    if !cmd.trim().is_empty() {
+                        self.runs.push(CommandRun { uid, title: c.title().to_string(), cmd: cmd.clone(), on: sig.on() });
+                    }
+                }
                 _ => {}
             }
         }
+        // the panel's TEST button: a new count runs the press command once (the
+        // count seen first, at start or load, runs nothing)
+        let mut tests = HashMap::new();
+        for m in state.modules.values().filter(|m| m.audio_kind == AudioKind::Command) {
+            let c = CommandConfig::parse(&m.device_name);
+            if self.command_tests.get(&m.uid).is_some_and(|t| *t != c.test) && !c.cmd_on.trim().is_empty() {
+                self.runs.push(CommandRun { uid: m.uid, title: c.title().to_string(), cmd: c.cmd_on.clone(), on: true });
+            }
+            tests.insert(m.uid, c.test);
+        }
+        self.command_tests = tests;
+        // a Command module lights up for a moment each time it runs
+        for r in &self.runs {
+            self.command_ran.insert(r.uid, now);
+        }
+        self.command_ran.retain(|uid, t| state.module_by_uid(*uid).is_some() && now.duration_since(*t).as_millis() < COMMAND_FLASH_MS);
+        on_now.extend(self.command_ran.keys().copied());
         self.last_in = inputs;
         if on_now != self.on {
             self.on = on_now;
@@ -699,6 +753,107 @@ mod tests {
 
     fn merge_cfg(s: &ServiceState, uid: u64) -> MergeConfig {
         MergeConfig::parse(&s.modules[s.module_by_uid(uid).unwrap()].device_name)
+    }
+
+    fn cmd(s: &mut ServiceState, uid: u64, c: CommandConfig) {
+        set(s, uid, c.to_json());
+    }
+
+    fn ran(e: &mut ControlEngine) -> Vec<(String, bool)> {
+        e.runs.drain(..).map(|r| (r.cmd, r.on)).collect()
+    }
+
+    #[test]
+    fn command_runs_once_per_press_of_a_push_key() {
+        let (mut s, mut e) = setup();
+        let page = add(&mut s, "Stream Deck MK.2 Page", 0);
+        let c = add(&mut s, "Command", 480);
+        let key = apricott_common::deck::key_jack(3);
+        assert!(cable(&mut s, (page, key), (c, control::COMMAND_IN)));
+        cmd(&mut s, c, CommandConfig { cmd_on: "echo hi".into(), ..Default::default() });
+        e.tick(&mut s);
+        e.tick(&mut s);
+        assert!(ran(&mut e).is_empty(), "nothing at start");
+        for _ in 0..2 {
+            e.deck_held.insert((page, key));
+            e.tick(&mut s);
+            assert_eq!(ran(&mut e), vec![("echo hi".to_string(), true)]);
+            assert!(e.on.contains(&c), "lit when it runs");
+            // held: no repeat; let go: nothing
+            e.tick(&mut s);
+            e.deck_held.clear();
+            e.tick(&mut s);
+            assert!(ran(&mut e).is_empty());
+        }
+    }
+
+    #[test]
+    fn command_runs_on_every_press_of_a_toggle_key() {
+        let (mut s, mut e) = setup();
+        let det = add(&mut s, "Hotkey Detector", 0);
+        let c = add(&mut s, "Command", 160);
+        assert!(cable(&mut s, (det, 1), (c, control::COMMAND_IN)));
+        set(&mut s, det, HotkeyConfig { combo: "F18".into(), hold: false, decay_ms: 0.0, fade_ms: 0.0 }.to_json());
+        cmd(&mut s, c, CommandConfig { cmd_on: "a".into(), cmd_off: "b".into(), ..Default::default() });
+        e.tick(&mut s);
+        e.tick(&mut s);
+        for on in [true, false, true] {
+            press(&mut s, &mut e, det);
+            assert_eq!(ran(&mut e), vec![("a".to_string(), on)], "each press runs the press command");
+        }
+    }
+
+    #[test]
+    fn command_on_off_mode_runs_one_command_per_edge() {
+        let (mut s, mut e) = setup();
+        let det = add(&mut s, "Hotkey Detector", 0);
+        let c = add(&mut s, "Command", 160);
+        assert!(cable(&mut s, (det, 1), (c, control::COMMAND_IN)));
+        set(&mut s, det, HotkeyConfig { combo: "F9".into(), hold: true, decay_ms: 0.0, fade_ms: 0.0 }.to_json());
+        cmd(&mut s, c, CommandConfig { cmd_on: "start".into(), cmd_off: "stop".into(), on_off: true, ..Default::default() });
+        e.tick(&mut s);
+        e.tick(&mut s);
+        e.key(&mut s, (det, 0, true));
+        e.tick(&mut s);
+        assert_eq!(ran(&mut e), vec![("start".to_string(), true)]);
+        e.key(&mut s, (det, 0, false));
+        e.tick(&mut s);
+        assert_eq!(ran(&mut e), vec![("stop".to_string(), false)]);
+        // an empty off command runs nothing
+        cmd(&mut s, c, CommandConfig { cmd_on: "start".into(), on_off: true, ..Default::default() });
+        press(&mut s, &mut e, det);
+        assert_eq!(ran(&mut e), vec![("start".to_string(), true)]);
+    }
+
+    #[test]
+    fn command_test_button_and_loads() {
+        let (mut s, mut e) = setup();
+        let det = add(&mut s, "Hotkey Detector", 0);
+        let c = add(&mut s, "Command", 160);
+        assert!(cable(&mut s, (det, 1), (c, control::COMMAND_IN)));
+        set(&mut s, det, HotkeyConfig { combo: "F9".into(), hold: true, decay_ms: 0.0, fade_ms: 0.0 }.to_json());
+        let mut cfg = CommandConfig { cmd_on: "go".into(), test: 5, ..Default::default() };
+        cmd(&mut s, c, cfg.clone());
+        e.tick(&mut s);
+        assert!(ran(&mut e).is_empty(), "the count seen first runs nothing");
+        cfg.test += 1;
+        cmd(&mut s, c, cfg.clone());
+        e.tick(&mut s);
+        e.tick(&mut s);
+        assert_eq!(ran(&mut e), vec![("go".to_string(), true)], "TEST runs it once");
+        // reloading the rack, even with the key held, runs nothing
+        e.key(&mut s, (det, 0, true));
+        e.tick(&mut s);
+        assert_eq!(ran(&mut e).len(), 1);
+        let saved = s.to_profile();
+        s.apply_profile(&saved);
+        e.tick(&mut s);
+        e.tick(&mut s);
+        assert!(ran(&mut e).is_empty(), "a load is not a press");
+        // and the light goes out
+        std::thread::sleep(std::time::Duration::from_millis(COMMAND_FLASH_MS as u64 + 20));
+        e.tick(&mut s);
+        assert!(!e.on.contains(&c));
     }
 
     #[test]

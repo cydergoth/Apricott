@@ -175,6 +175,7 @@ fn load_module_toml(dir: &Path) -> Result<ModuleType, String> {
         Some("composite_controller") => AudioKind::CompositeController,
         Some("ab_router") => AudioKind::AbRouter,
         Some("control_merge") => AudioKind::ControlMerge,
+        Some("command") => AudioKind::Command,
         Some("stream_deck") => AudioKind::StreamDeck,
         Some("deck_page") => AudioKind::DeckPage,
         Some("passthrough") | None => AudioKind::Passthrough,

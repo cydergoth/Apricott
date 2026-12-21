@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use apricott_common::control::{self, BoardState, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig};
+use apricott_common::control::{self, BoardState, CommandConfig, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig};
 use apricott_common::id::{JackId, ModuleId};
 use apricott_common::module::{jack_offset, ModuleType};
 use egui::{Color32, Pos2, Rect, Vec2};
@@ -498,5 +498,110 @@ pub fn draw_merge(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppSta
 
     if cfg != orig {
         send_device(state, module_id, cfg.to_json());
+    }
+}
+
+// ---- command ----
+
+pub fn draw_command(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState, module_id: ModuleId, rect: Rect) {
+    let s = rect.height() / apricott_common::module::MODULE_H as f32;
+    let Some((uid, raw)) = state.modules.get(module_id).map(|m| (m.uid, m.device_name.clone())) else { return };
+    let orig = CommandConfig::parse(&raw);
+    let mut cfg = orig.clone();
+    // lit for a moment each time the service runs it
+    let ran = state.switches_on.contains(&uid);
+    let time = ui.ctx().input(|i| i.time);
+    let art_pos = |x: f32, y: f32| panel::art_pos(rect, x, y);
+
+    // name or command, click to edit
+    let lcd = super::lcd::lcd_rect(rect);
+    super::lcd::draw(painter, lcd, cfg.title(), time);
+    let lr = ui.interact(lcd, egui::Id::new(("cmd_lcd", module_id)), egui::Sense::click());
+    let popup = egui::Id::new(("cmd_edit", module_id));
+    let editing = popup.with("edit");
+    if lr.clicked() {
+        ui.memory_mut(|m| {
+            m.data.remove::<CommandConfig>(editing);
+            m.toggle_popup(popup);
+        });
+    }
+    let mut saved = None;
+    egui::popup_below_widget(ui, popup, &lr, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.set_min_width(360.0);
+        saved = command_editor(ui, editing, &cfg);
+    });
+    if let Some(n) = saved {
+        ui.memory_mut(|m| m.close_popup());
+        cfg = n;
+    }
+    let hover = if cfg.cmd_on.trim().is_empty() {
+        "Click to set the command".to_string()
+    } else if cfg.on_off {
+        format!("On: {}\nOff: {}\n\nClick to edit", cfg.cmd_on, if cfg.cmd_off.is_empty() { "(nothing)" } else { &cfg.cmd_off })
+    } else {
+        format!("{}\n\nClick to edit", cfg.cmd_on)
+    };
+    lr.on_hover_text(hover);
+
+    // mode
+    let mode = Rect::from_center_size(art_pos(32.0, 40.0), Vec2::new(40.0, 14.0) * s);
+    let mr = ui.interact(mode, egui::Id::new(("cmd_mode", module_id)), egui::Sense::click());
+    panel::draw_button(painter, mode, s, mr.is_pointer_button_down_on(), true, false, if cfg.on_off { "ON/OFF" } else { "PRESS" }, Color32::WHITE);
+    if mr.clicked() {
+        cfg.on_off = !cfg.on_off;
+    }
+    mr.on_hover_text(
+        "Press: each press at IN runs the command (push and toggle keys both work). On/off: one command when IN turns on, another when it turns off.",
+    );
+    small_text(painter, art_pos(32.0, 50.0), s, "MODE", Color32::from_gray(150));
+
+    // test: runs the (on) command now
+    let test = Rect::from_center_size(art_pos(32.0, 88.0), Vec2::new(30.0, 14.0) * s);
+    let (c, _, _) = key_button(ui, painter, egui::Id::new(("cmd_test", module_id)), test, s, false, "TEST", "Run the command now");
+    if c && !cfg.cmd_on.trim().is_empty() {
+        cfg.test = cfg.test.wrapping_add(1);
+    }
+
+    // run light
+    let led = art_pos(32.0, 166.0);
+    art::draw_centered(painter, if ran { "led/green-on" } else { "led/off" }, led, s, Color32::WHITE);
+    small_text(painter, led + Vec2::new(0.0, 5.0 * s), s, "RUN", Color32::from_gray(150));
+
+    if cfg != orig {
+        send_device(state, module_id, cfg.to_json());
+    }
+}
+
+// The command editor popup; the edit in progress is kept in egui memory.
+fn command_editor(ui: &mut egui::Ui, id: egui::Id, current: &CommandConfig) -> Option<CommandConfig> {
+    let stored: Option<CommandConfig> = ui.memory(|m| m.data.get_temp(id));
+    let first = stored.is_none();
+    let mut edit = stored.unwrap_or_else(|| current.clone());
+    ui.label("Runs with sh -c. $APRICOTT_STATE is on or off.");
+    egui::Grid::new(id.with("grid")).num_columns(2).show(ui, |ui| {
+        ui.label("Name:");
+        ui.add(egui::TextEdit::singleline(&mut edit.name).hint_text("shown on the panel (optional)").desired_width(280.0));
+        ui.end_row();
+        ui.label(if edit.on_off { "On:" } else { "Press:" });
+        let c = ui.add(egui::TextEdit::singleline(&mut edit.cmd_on).hint_text("e.g. playerctl play-pause").desired_width(280.0).code_editor());
+        if first {
+            c.request_focus();
+        }
+        ui.end_row();
+        ui.label("Off:");
+        ui.add_enabled(
+            edit.on_off,
+            egui::TextEdit::singleline(&mut edit.cmd_off).hint_text("ON/OFF mode only").desired_width(280.0).code_editor(),
+        );
+        ui.end_row();
+    });
+    ui.checkbox(&mut edit.on_off, "On/off mode: separate commands for on and off");
+    let save = ui.horizontal(|ui| ui.button("Save").clicked());
+    if save.inner || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        ui.memory_mut(|m| m.data.remove::<CommandConfig>(id));
+        Some(edit)
+    } else {
+        ui.memory_mut(|m| m.data.insert_temp(id, edit));
+        None
     }
 }

@@ -100,7 +100,7 @@ fn gui_binary() -> std::path::PathBuf {
 }
 
 // Display and session vars from the systemd user manager as they are now.
-fn session_display_env() -> Vec<(String, String)> {
+pub(crate) fn session_display_env() -> Vec<(String, String)> {
     const KEYS: &[&str] = &[
         "WAYLAND_DISPLAY",
         "DISPLAY",

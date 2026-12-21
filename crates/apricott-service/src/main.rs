@@ -1,3 +1,4 @@
+mod command;
 mod control;
 mod dataprops;
 mod deckctl;
@@ -341,6 +342,9 @@ fn main() {
         if pw.is_some() {
             if controls.tick(&mut state) {
                 state.routing_dirty = true;
+            }
+            for run in controls.runs.drain(..) {
+                command::spawn(run);
             }
             if controls.on != state.detectors_on {
                 state.detectors_on = controls.on.clone();

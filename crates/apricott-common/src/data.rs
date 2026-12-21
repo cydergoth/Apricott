@@ -165,6 +165,11 @@ pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
             let on = (ctx.on)(m.uid);
             v.push(Prop { on: Some(on), ..prop("on", "Signal", yes_no(on)) });
         }
+        AudioKind::Command => {
+            let c = control::CommandConfig::parse(&m.device_name);
+            let on = (ctx.on)(m.uid);
+            v.push(Prop { on: Some(on), ..prop("command", "Command", c.title()) });
+        }
         _ if m.type_name == "Amplifier" => {
             let g = m.device_name.trim().parse::<f32>().ok().filter(|g| g.is_finite()).unwrap_or(1.0).clamp(0.0, 2.0);
             v.push(Prop { level: Some(g / 2.0), ..prop("gain", "Gain", format!("{:.0}%", g * 100.0)) });

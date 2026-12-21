@@ -1,0 +1,14 @@
+name = "Command"
+description = "Runs a shell command from a control signal, e.g. a Stream Deck key or a hotkey. PRESS: each press runs the command (push and toggle keys both work). ON/OFF: one command when the input turns on, another when it turns off. Click the display to set the commands; TEST runs it now."
+category = "Control"
+audio_kind = "command"
+channels = 0
+
+[[jacks]]
+label = "IN"
+type = "input"
+x = 32
+y = 206
+jack_id = 1
+jack_style = 1
+signal = "control"

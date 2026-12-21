@@ -33,6 +33,8 @@ pub enum AudioKind {
     AbRouter,
     /// Control Merge: up to 4 control inputs into one signal (toggle on any press, or any on).
     ControlMerge,
+    /// Command: runs a shell command when its control input is pressed (or turns on / off).
+    Command,
     /// A Stream Deck (the hardware: + or 15-key): status, current page, brightness.
     StreamDeck,
     /// One page of a Stream Deck: 8 keys, 4 dials, 4 strip sections (+), or 15 keys (MK.2).
