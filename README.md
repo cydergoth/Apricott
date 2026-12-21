@@ -33,8 +33,8 @@ Modules so far include hardware and virtual I/O, app sources and sinks, splitter
 Grab the latest release from the [download page](https://getapricott.net/download.php), then:
 
 ```sh
-tar xf apricott-0.2.1-x86_64-linux.tar.gz
-cd apricott-0.2.1-x86_64-linux
+tar xf apricott-0.2.2-x86_64-linux.tar.gz
+cd apricott-0.2.2-x86_64-linux
 ./install.sh
 ```
 

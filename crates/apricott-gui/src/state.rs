@@ -131,6 +131,8 @@ pub struct AppState {
     pub color_popup: Option<(Vec<CableId>, egui::Pos2)>,
     /// Text being edited when renaming a virtual device.
     pub rename_text: String,
+    /// A/B side names being edited; None when the editor opens.
+    pub ab_names_edit: Option<apricott_common::control::AbNames>,
     /// Start of the box selection being dragged (screen).
     pub box_select: Option<egui::Pos2>,
     pub cable_tweaks: CableTweaks,
@@ -223,6 +225,7 @@ impl AppState {
             switches_on: HashSet::new(),
             capturing_key: None,
             rename_text: String::new(),
+            ab_names_edit: None,
             color_popup: None,
             cable_tweaks: CableTweaks::load(),
             cable_tweaks_open: false,

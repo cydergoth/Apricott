@@ -579,7 +579,7 @@ mod tests {
         assert_eq!((st.columns[0].cur().level, st.columns[1].cur().level), (0.75, 0.25), "A sends nothing now");
 
         // a click on the panel flips it back
-        set(&mut s, r, RouterConfig { b: false }.to_json());
+        set(&mut s, r, RouterConfig { b: false, ..Default::default() }.to_json());
         set(&mut s, c, CompositeConfig { value: 0.0, step: 0.1 }.to_json());
         e.tick(&mut s);
         let st = board(&s, b);
@@ -614,7 +614,7 @@ mod tests {
         set(&mut s, b, st.to_json());
         e.tick(&mut s);
         assert_eq!(board(&s, b).columns[0].active, 2);
-        set(&mut s, r, RouterConfig { b: true }.to_json());
+        set(&mut s, r, RouterConfig { b: true, ..Default::default() }.to_json());
         e.tick(&mut s);
         assert_eq!(board(&s, b).columns[0].active, 1);
     }
@@ -639,9 +639,9 @@ mod tests {
         assert!(!board(&s, b).columns[0].cur().mute, "MUTE isn't pressed");
 
         // R3 to B and back: R4 sends again and MUTE is pressed at once
-        set(&mut s, r3, RouterConfig { b: true }.to_json());
+        set(&mut s, r3, RouterConfig { b: true, ..Default::default() }.to_json());
         e.tick(&mut s);
-        set(&mut s, r3, RouterConfig { b: false }.to_json());
+        set(&mut s, r3, RouterConfig { b: false, ..Default::default() }.to_json());
         e.tick(&mut s);
         assert!(board(&s, b).columns[0].cur().mute);
 
@@ -651,15 +651,15 @@ mod tests {
         let id = s.cables.iter().find(|(_, c)| c.from_jack == from).unwrap().0;
         s.disconnect(id);
         assert!(cable(&mut s, (r4, control::ROUTER_A), (b, control::board_jack(1, control::ROLE_MUTE))));
-        set(&mut s, r5, RouterConfig { b: true }.to_json());
+        set(&mut s, r5, RouterConfig { b: true, ..Default::default() }.to_json());
         e.tick(&mut s);
         e.tick(&mut s);
         assert!(!board(&s, b).columns[1].cur().mute);
 
         // R1 to B turns R2's TOGGLE off, back to A turns it on: R2 flips
-        set(&mut s, r1, RouterConfig { b: true }.to_json());
+        set(&mut s, r1, RouterConfig { b: true, ..Default::default() }.to_json());
         e.tick(&mut s);
-        set(&mut s, r1, RouterConfig { b: false }.to_json());
+        set(&mut s, r1, RouterConfig { b: false, ..Default::default() }.to_json());
         e.tick(&mut s);
         e.tick(&mut s);
         assert!(side_b(&s, r2));
@@ -676,7 +676,7 @@ mod tests {
         assert_eq!(board(&s, b).columns[0].active, 0);
         let saved = s.to_profile();
         // R to B, then the saved rack (R on A) is loaded again
-        set(&mut s, r, RouterConfig { b: true }.to_json());
+        set(&mut s, r, RouterConfig { b: true, ..Default::default() }.to_json());
         e.tick(&mut s);
         s.apply_profile(&saved);
         e.tick(&mut s);
@@ -694,7 +694,7 @@ mod tests {
         e.tick(&mut s);
         // R1 to B turns R2's TOGGLE off; undo puts R1 back on A, TOGGLE on again
         s.checkpoint(None);
-        set(&mut s, r1, RouterConfig { b: true }.to_json());
+        set(&mut s, r1, RouterConfig { b: true, ..Default::default() }.to_json());
         e.tick(&mut s);
         s.undo_redo(false);
         assert!(!side_b(&s, r1));
@@ -716,9 +716,9 @@ mod tests {
         let value = |s: &ServiceState| CompositeConfig::parse(&s.modules[s.module_by_uid(c).unwrap()].device_name).value;
         assert_eq!(value(&s), 0.0);
         // a side just selected still presses it
-        set(&mut s, r, RouterConfig { b: true }.to_json());
+        set(&mut s, r, RouterConfig { b: true, ..Default::default() }.to_json());
         e.tick(&mut s);
-        set(&mut s, r, RouterConfig { b: false }.to_json());
+        set(&mut s, r, RouterConfig { b: false, ..Default::default() }.to_json());
         e.tick(&mut s);
         assert!((value(&s) - 0.1).abs() < 1e-6);
     }

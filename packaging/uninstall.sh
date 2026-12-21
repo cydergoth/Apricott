@@ -169,6 +169,17 @@ meta_value() {
     | sed -n "s/.*key:'$1' value:'\(.*\)' type:.*/\1/p" | head -1 || true
 }
 
+# Clear a saved Apricott preference and wait for the metadata update.
+forget_apricott_default() {
+  local key="$1" attempt
+  for attempt in 1 2 3 4 5; do
+    [[ "$(meta_value "$key")" == *apricott_* ]] || return 0
+    pw-metadata -n default -d 0 "$key" >/dev/null 2>&1 || true
+    sleep 0.2
+  done
+  [[ "$(meta_value "$key")" != *apricott_* ]]
+}
+
 # Node name of the current default sink or source ($1), if it can be found.
 default_name() {
   local v
@@ -199,19 +210,14 @@ restore_audio() {
   # WirePlumber picks a real device again.
   if command -v pw-metadata >/dev/null; then
     for key in default.configured.audio.sink default.configured.audio.source; do
-      v="$(meta_value "$key")"
-      if [[ "$v" == *apricott_* ]]; then
-        say "Resetting the default ${key##*.} (was Apricott)"
-        pw-metadata -n default -d 0 "$key" >/dev/null 2>&1 || true
-      fi
+      forget_apricott_default "$key" || true
     done
     sleep 1
   fi
-  # WirePlumber also remembers defaults in its state file; drop Apricott's
-  # entries there too (WirePlumber is restarted right after).
+  # Only edit saved defaults while WirePlumber is stopped.
   local f="$state/wireplumber/default-nodes"
-  if [[ -f "$f" ]] && grep -q 'apricott_' "$f"; then
-    if [[ $systemd -eq 1 ]]; then systemctl --user stop wireplumber.service 2>/dev/null || true; fi
+  if [[ $systemd -eq 1 && -f "$f" ]] && grep -q 'apricott_' "$f" \
+      && systemctl --user stop wireplumber.service 2>/dev/null; then
     local tmp
     tmp="$(mktemp "$f.XXXXXX")"
     grep -v 'apricott_' "$f" > "$tmp" || true
@@ -230,6 +236,14 @@ restore_audio() {
     warn "could not restart WirePlumber here; restart it (or log out and back in) to finish."
     RESTORED=0
   fi
+
+  # A working fallback can still have Apricott saved as the preferred device.
+  for key in default.configured.audio.sink default.configured.audio.source; do
+    if ! forget_apricott_default "$key"; then
+      warn "could not clear the saved Apricott ${key##*.}; pick another device in your sound settings."
+      RESTORED=0
+    fi
+  done
 
   # If the default still points at Apricott, or there is none, pick the
   # first real device.
