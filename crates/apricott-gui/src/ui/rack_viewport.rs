@@ -882,4 +882,45 @@ mod tests {
         assert_eq!(p, [0, MODULE_H + GRID]);
         assert_eq!(t, vec![([0, 0], STD)]);
     }
+
+    #[test]
+    fn ab_switch_sides_are_named_from_its_display() {
+        crate::registry::load_modules(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/modules"));
+        let ctx = egui::Context::default();
+        let mut state = AppState::new(crate::sprite::SpriteCache { sheets: Default::default(), regions: Default::default() });
+        state.ui_sounds.muted = true;
+        state.fit_view_pending = false;
+        let mt = crate::registry::find_module_type("A/B Switch").unwrap();
+        let id = state.add_module_at(&mt, [0, 0]);
+        let modifiers = egui::Modifiers::default();
+        let mut time = 0.0;
+        let mut frame = |state: &mut AppState, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                time: Some(time), events, ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| draw(ctx, state));
+        };
+        frame(&mut state, vec![]);
+        frame(&mut state, vec![]);
+        let r = state.rack.module_rect(state.modules[id].pos, mt.size, state.rack_origin);
+        let lcd = super::super::lcd::lcd_rect(r).center();
+        let click = |at: egui::Pos2| vec![
+            vec![egui::Event::PointerMoved(at), egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers }],
+            vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers }],
+            vec![],
+        ];
+        for ev in click(lcd) {
+            frame(&mut state, ev);
+        }
+        // A has focus: type, Tab to B, type, Enter
+        frame(&mut state, vec![egui::Event::Text("Analog".into())]);
+        frame(&mut state, vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        frame(&mut state, vec![egui::Event::Text("Headphone".into())]);
+        frame(&mut state, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        frame(&mut state, vec![]);
+        let names = apricott_common::control::AbNames::parse(&state.modules[id].device_name);
+        assert_eq!((names.name_a.as_str(), names.name_b.as_str()), ("Analog", "Headphone"));
+    }
 }

@@ -40,6 +40,10 @@ pub enum AudioKind {
 /// A switch module's control settings, stored in its `device_name` as
 /// "<hold|toggle>|<key combo>" (combo may be empty: click only).
 pub fn switch_config(device_name: &str) -> (bool, String) {
+    // JSON is the A/B side names (control::AbNames), never a hotkey
+    if device_name.trim_start().starts_with('{') {
+        return (false, String::new());
+    }
     let (mode, combo) = device_name.split_once('|').unwrap_or(("toggle", ""));
     (mode == "hold", combo.to_string())
 }

@@ -306,4 +306,24 @@ mod tests {
         handle(&mut s, &mut e, "OTHER", DeckEvent::DialTurn(0, 5));
         assert_eq!(PageCfg::parse(&cfg(&s, p2)).dials[0].value, 0.1);
     }
+
+    #[test]
+    fn named_switch_sides_show_on_the_strip() {
+        let (mut s, e) = setup();
+        let dk = add(&mut s, "Stream Deck +", 0, 0);
+        s.set_module_state(dk, DeckCfg { serial: "SER1".into(), page: 0, brightness: 50 }.to_json());
+        let p1 = add(&mut s, "Stream Deck Page", 160, 0);
+        assert!(cable(&mut s, (dk, deck::DECK_OUT), (p1, deck::DECK_IN)));
+        let ab = add(&mut s, "A/B Switch", 0, 400);
+        assert!(cable(&mut s, (ab, control::DATA_JACK), (p1, deck::STRIP_IN)));
+        // unnamed: the letters
+        assert_eq!(view(&s, &e, dk).strip[0].value, "A");
+        // named sides show by name, and follow the switch
+        let names = control::AbNames { name_a: "Analog".into(), name_b: "Headphone".into() };
+        s.set_module_state(ab, names.to_json());
+        assert_eq!(view(&s, &e, dk).strip[0].value, "Analog");
+        s.switches_on.insert(ab);
+        let v = view(&s, &e, dk);
+        assert_eq!((v.strip[0].value.as_str(), v.strip[0].on), ("Headphone", Some(true)));
+    }
 }

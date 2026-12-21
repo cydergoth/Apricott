@@ -432,13 +432,29 @@ pub fn draw_router(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppSt
     let mut cfg = RouterConfig::parse(&raw);
     let time = ui.ctx().input(|i| i.time);
 
-    // the selected side, click to flip
+    // the selected side (by name, once named), click to flip, right-click to name
     let lcd = super::lcd::lcd_rect(rect);
-    super::lcd::draw(painter, lcd, if cfg.b { "B" } else { "A" }, time);
+    super::lcd::draw(painter, lcd, &cfg.names.side(cfg.b), time);
     let lr = ui.interact(lcd, egui::Id::new(("router_lcd", module_id)), egui::Sense::click());
     if lr.clicked() {
         cfg.b = !cfg.b;
         send_device(state, module_id, cfg.to_json());
     }
-    lr.on_hover_text("Which output IN goes to (A or B). Click, or send an on signal into TOGGLE, to flip");
+    let editing = egui::Id::new(("router_names", module_id));
+    if lr.secondary_clicked() {
+        ui.memory_mut(|m| m.data.remove::<apricott_common::control::AbNames>(editing));
+    }
+    let mut new = None;
+    lr.context_menu(|ui| {
+        ui.set_min_width(240.0);
+        if let Some(n) = super::module_widget::ab_names_editor(ui, editing, &cfg.names) {
+            new = Some(n);
+            ui.close_menu();
+        }
+    });
+    if let Some(n) = new.filter(|n| *n != cfg.names) {
+        cfg.names = n;
+        send_device(state, module_id, cfg.to_json());
+    }
+    lr.on_hover_text("Which output IN goes to (A or B). Click, or send an on signal into TOGGLE, to flip. Right-click to name the sides");
 }
