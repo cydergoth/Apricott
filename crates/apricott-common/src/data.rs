@@ -517,6 +517,14 @@ pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
         AudioKind::ApricottOutput | AudioKind::ApricottInput => {
             let node = if m.audio_kind == AudioKind::ApricottOutput { "apricott_output" } else { "apricott_input" };
             v.push(meter_prop("meter".into(), "Live level".into(), (ctx.level)(node)));
+            // the desktop's master volume
+            if let Some(d) = (m.audio_kind == AudioKind::ApricottOutput).then(|| (ctx.device)(node)).flatten() {
+                if let Some(vol) = d.volume {
+                    let muted = d.mute.unwrap_or(false);
+                    let text = if muted { "MUTED".to_string() } else { format!("{:.0}%", vol * 100.0) };
+                    v.push(Prop { level: Some((vol / 1.5).clamp(0.0, 1.0)), on: Some(!muted), ..prop("volume", "System volume", text) });
+                }
+            }
         }
         AudioKind::DeckPage => {
             let p = PageCfg::parse(&m.device_name);

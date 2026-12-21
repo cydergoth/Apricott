@@ -412,7 +412,16 @@ pub fn build_patch(
         }))
         .collect();
     let input_ports = input_ports(modules, &mut notices);
+    // Apricott Output's VOL wired: the rack applies the desktop's volume, so the
+    // device keeps its own out
+    let output_volume_elsewhere = modules.values().filter(|m| m.audio_kind == AudioKind::ApricottOutput).any(|m| {
+        m.jacks
+            .iter()
+            .filter(|j| j.jack_id_num == apricott_common::control::OUTPUT_VOL)
+            .any(|j| cables.values().any(|c| c.from_jack == j.id))
+    });
     let patch = Patch {
+        output_volume_elsewhere,
         virtual_devices,
         default_output: Some(VIRTUAL_OUTPUT.into()),
         default_input: Some(VIRTUAL_INPUT.into()),
@@ -576,6 +585,16 @@ mod tests {
         assert!(p.wire.contains(&w((Device, "elgato", 0), (Device, "apricott_input", 0))));
         assert!(p.wire.contains(&w((App, "game", 1), (Device, "apricott_input", 1))));
         assert_eq!(p.wire.iter().filter(|x| x.to.name == "apricott_input").count(), 4);
+    }
+
+    #[test]
+    fn apricott_output_vol_wired_moves_its_volume_into_the_rack() {
+        let mut r = Rack::new();
+        let ao = r.module("Apricott Output", AudioKind::ApricottOutput, "", &[(1, true), (2, true), (10, true)]);
+        let gate = r.module("Key Gate", AudioKind::Switch, "", &[(9, false)]);
+        assert!(!r.build().0.output_volume_elsewhere, "VOL unwired: the device applies its own volume");
+        r.cable(ao, apricott_common::control::OUTPUT_VOL, gate, 9);
+        assert!(r.build().0.output_volume_elsewhere);
     }
 
     #[test]

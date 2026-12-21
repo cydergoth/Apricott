@@ -90,6 +90,18 @@ pub fn db_text(p: f32) -> String {
 }
 
 /// Maps a composite value (-1..+1) onto slider travel (0..1).
+/// Apricott Output's VOL control output: the desktop's master volume.
+pub const OUTPUT_VOL: u8 = 10;
+
+/// The desktop's volume for a device (0..1.5 as desktop mixers show it, a
+/// cubic scale) as a control value: the position where a fader gives the same
+/// gain (100% is unity, the middle). Muted is the bottom.
+pub fn desktop_volume_to_composite(volume: f32, mute: bool) -> f32 {
+    let linear = volume.max(0.0).powi(3);
+    let pos = if mute || linear <= 0.0 { 0.0 } else { db_to_pos(Some(20.0 * linear.log10())) };
+    pos * 2.0 - 1.0
+}
+
 pub fn composite_to_pos(v: f32) -> f32 {
     ((v.clamp(-1.0, 1.0) + 1.0) / 2.0).clamp(0.0, 1.0)
 }
@@ -618,5 +630,23 @@ mod tests {
     fn column_count() {
         let nums = [1u8, 2, 3, 4, 11, 12, 13, 14, 93, 94, 99, 100, 101, 109, 200];
         assert_eq!(board_columns(nums.into_iter()), 2);
+    }
+}
+
+#[cfg(test)]
+mod desktop_volume_tests {
+    use super::*;
+
+    #[test]
+    fn desktop_volume_maps_to_the_same_gain() {
+        let pos = |v, m| composite_to_pos(desktop_volume_to_composite(v, m));
+        assert!((pos(1.0, false) - UNITY_POS).abs() < 1e-6, "100% is unity");
+        // 50% on the desktop's cubic scale is 0.125 linear, about -18 dB
+        let p = pos(0.5, false);
+        assert!((pos_to_db(p).unwrap() - 20.0 * 0.125f32.log10()).abs() < 0.01);
+        assert_eq!(pos(0.8, true), 0.0, "muted");
+        assert_eq!(pos(0.0, false), 0.0);
+        // 150% is about +10.6 dB, still on the fader
+        assert!((pos_to_db(pos(1.5, false)).unwrap() - 10.57).abs() < 0.05);
     }
 }
