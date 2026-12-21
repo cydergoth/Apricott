@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use apricott_common::control::{self, BoardState, CompositeConfig, HotkeyConfig, RouterConfig};
+use apricott_common::control::{self, BoardState, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig};
 use apricott_common::id::{JackId, ModuleId};
 use apricott_common::module::{jack_offset, ModuleType};
 use egui::{Color32, Pos2, Rect, Vec2};
@@ -457,4 +457,47 @@ pub fn draw_router(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppSt
         send_device(state, module_id, cfg.to_json());
     }
     lr.on_hover_text("Which output IN goes to (A or B). Click, or send an on signal into TOGGLE, to flip. Right-click to name the sides");
+}
+
+// ---- control merge ----
+
+pub fn draw_merge(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState, module_id: ModuleId, rect: Rect) {
+    let s = rect.height() / apricott_common::module::MODULE_H as f32;
+    let Some((uid, raw)) = state.modules.get(module_id).map(|m| (m.uid, m.device_name.clone())) else { return };
+    let orig = MergeConfig::parse(&raw);
+    let mut cfg = orig.clone();
+    // toggle mode shows its own state at once; any mode's comes from the service
+    let on = if cfg.any { state.switches_on.contains(&uid) } else { cfg.on };
+    let time = ui.ctx().input(|i| i.time);
+    let art_pos = |x: f32, y: f32| panel::art_pos(rect, x, y);
+
+    // the output's state, click to flip (toggle mode)
+    let lcd = super::lcd::lcd_rect(rect);
+    super::lcd::draw(painter, lcd, if on { "ON" } else { "OFF" }, time);
+    let lr = ui.interact(lcd, egui::Id::new(("merge_lcd", module_id)), egui::Sense::click());
+    if lr.clicked() && !cfg.any {
+        cfg.on = !cfg.on;
+    }
+    lr.on_hover_text(if cfg.any { "The output: on while any input is on" } else { "The output: click to flip it, or press a key into any input" });
+
+    let mode = Rect::from_center_size(art_pos(32.0, 40.0), Vec2::new(40.0, 14.0) * s);
+    let mr = ui.interact(mode, egui::Id::new(("merge_mode", module_id)), egui::Sense::click());
+    panel::draw_button(painter, mode, s, mr.is_pointer_button_down_on(), true, false, if cfg.any { "ANY" } else { "TOGGLE" }, Color32::WHITE);
+    if mr.clicked() {
+        cfg.any = !cfg.any;
+    }
+    mr.on_hover_text(
+        "Toggle: a press at any input flips the output (wire push or hold keys). Any: the output is on while any input is on.",
+    );
+    small_text(painter, art_pos(32.0, 50.0), s, "MODE", Color32::from_gray(150));
+    small_text(painter, art_pos(32.0, 78.0), s, "INPUTS", Color32::from_gray(150));
+
+    // output light
+    let led = art_pos(32.0, 166.0);
+    art::draw_centered(painter, if on { "led/green-on" } else { "led/off" }, led, s, Color32::WHITE);
+    small_text(painter, led + Vec2::new(0.0, 5.0 * s), s, "OUT", Color32::from_gray(150));
+
+    if cfg != orig {
+        send_device(state, module_id, cfg.to_json());
+    }
 }

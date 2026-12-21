@@ -1,0 +1,59 @@
+name = "Control Merge"
+description = "Lets two to four control signals drive one input, e.g. a Stream Deck key and a hotkey working the same switch. TOGGLE: a press at any input flips the output (use push or hold keys). ANY: on while any input is on. Click the display to flip it by hand."
+category = "Control"
+audio_kind = "control_merge"
+channels = 0
+
+[[jacks]]
+label = "1"
+type = "input"
+x = 16
+y = 96
+jack_id = 1
+jack_style = 1
+signal = "control"
+
+[[jacks]]
+label = "2"
+type = "input"
+x = 48
+y = 96
+jack_id = 2
+jack_style = 1
+signal = "control"
+
+[[jacks]]
+label = "3"
+type = "input"
+x = 16
+y = 130
+jack_id = 3
+jack_style = 1
+signal = "control"
+
+[[jacks]]
+label = "4"
+type = "input"
+x = 48
+y = 130
+jack_id = 4
+jack_style = 1
+signal = "control"
+
+[[jacks]]
+label = "OUT"
+type = "output"
+x = 16
+y = 206
+jack_id = 5
+jack_style = 2
+signal = "control"
+
+[[jacks]]
+label = "OUT"
+type = "output"
+x = 48
+y = 206
+jack_id = 6
+jack_style = 2
+signal = "control"

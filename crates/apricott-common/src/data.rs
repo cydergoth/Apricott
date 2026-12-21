@@ -161,6 +161,10 @@ pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
             let c = RouterConfig::parse(&m.device_name);
             v.push(Prop { on: Some(c.b), ..prop("state", "State", c.names.side(c.b)) });
         }
+        AudioKind::ControlMerge => {
+            let on = (ctx.on)(m.uid);
+            v.push(Prop { on: Some(on), ..prop("on", "Signal", yes_no(on)) });
+        }
         _ if m.type_name == "Amplifier" => {
             let g = m.device_name.trim().parse::<f32>().ok().filter(|g| g.is_finite()).unwrap_or(1.0).clamp(0.0, 2.0);
             v.push(Prop { level: Some(g / 2.0), ..prop("gain", "Gain", format!("{:.0}%", g * 100.0)) });

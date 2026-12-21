@@ -324,6 +324,32 @@ impl RouterConfig {
     }
 }
 
+/// Control Merge: several control signals into one. Toggle mode (the default)
+/// flips the output on each press at any input; Any mode is on while any input is.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct MergeConfig {
+    /// Any mode (on while any input is on); otherwise toggle.
+    #[serde(default)]
+    pub any: bool,
+    /// Toggle mode: the output's state.
+    #[serde(default)]
+    pub on: bool,
+}
+
+// Control Merge inputs are 1..=4, outputs 5 and 6 (the same signal).
+pub const MERGE_IN_FIRST: u8 = 1;
+pub const MERGE_IN_LAST: u8 = 4;
+pub const MERGE_OUTS: [u8; 2] = [5, 6];
+
+impl MergeConfig {
+    pub fn parse(s: &str) -> Self {
+        from_json(s, MergeConfig::default)
+    }
+    pub fn to_json(&self) -> String {
+        to_json_string(self)
+    }
+}
+
 pub fn value_text(v: f32) -> String {
     if v.abs() < 0.005 {
         "0.00".into()
