@@ -15,8 +15,8 @@ pub const DIAL_OUT: u8 = 11;
 pub const PRESS_OUT: u8 = 21;
 /// Strip section DATA inputs S1..S4: 31..34.
 pub const STRIP_IN: u8 = 31;
-/// Key DATA inputs S1..S15 (15-key pages): 61..75. A key with one wired shows
-/// that module's info (name, value, level bar or light) instead of a label.
+/// Key DATA inputs I1..I15: 61..75 (61..68 on a Stream Deck + page). A key
+/// with one wired shows that module's info (name, value, level bar or light).
 pub const KEY_INFO_IN: u8 = 61;
 /// The page's DECK input, wired from a Stream Deck module to say which deck it is on.
 pub const DECK_IN: u8 = 40;

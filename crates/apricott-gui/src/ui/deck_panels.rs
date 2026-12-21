@@ -292,7 +292,7 @@ pub fn draw_page(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
         "Click to rename"
     });
 
-    // what's wired into each key's S input and into each strip section's: (module, its jack)
+    // what's wired into each key's I input and into each strip section's S input: (module, its jack)
     let wired_at = |num: u8| -> Option<(ModuleId, u8)> {
         let jid = jack_ids.iter().find(|(n, _)| *n == num)?.1;
         let from = state.cables.values().find(|c| c.to_jack == jid)?.from_jack;
@@ -353,7 +353,7 @@ pub fn draw_page(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
                     ui.small("Wire another Stream Deck Page to the same deck to jump to it.");
                 }
             }
-            // info from the module wired into this key's S input
+            // info from the module wired into this key's I input
             if jack_ids.iter().any(|(n, _)| *n == deck::key_info_jack(k)) {
                 ui.separator();
                 match &key_src[k] {
@@ -369,7 +369,7 @@ pub fn draw_page(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
                         });
                     }
                     None => {
-                        ui.small(format!("Wire a module's DATA port (its right edge) into S{} to show its info on this key: an A/B state, a level, a mute light.", k + 1));
+                        ui.small(format!("Wire a module's DATA port (its right edge) into I{} to show its info on this key: an A/B state, a level, a mute light.", k + 1));
                     }
                 }
             }

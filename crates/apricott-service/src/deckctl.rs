@@ -417,6 +417,29 @@ mod tests {
     }
 
     #[test]
+    fn plus_keys_show_wired_info_beside_the_strip() {
+        let (mut s, mut e) = setup();
+        let dk = add(&mut s, "Stream Deck +", 0, 0);
+        s.set_module_state(dk, DeckCfg { serial: "PLUS".into(), page: 0, brightness: 50 }.to_json());
+        let p1 = add(&mut s, "Stream Deck Page", 160, 0);
+        assert!(cable(&mut s, (dk, deck::DECK_OUT), (p1, deck::DECK_IN)));
+        let ab = add(&mut s, "A/B Switch", 0, 400);
+        let board = add(&mut s, "Control Board 2", 160, 400);
+        // A/B switch -> key 8's I input; the board -> strip section 1 as before
+        assert!(cable(&mut s, (ab, control::DATA_JACK), (p1, deck::key_info_jack(7))));
+        assert!(cable(&mut s, (board, control::DATA_JACK), (p1, deck::STRIP_IN)));
+        e.tick(&mut s);
+
+        let v = view(&s, &e, dk);
+        assert_eq!((v.keys.len(), v.strip.len()), (8, 4));
+        assert_eq!(v.keys[7].info.as_ref().map(|i| i.value.as_str()), Some("A"));
+        assert!(v.keys[..7].iter().all(|k| k.info.is_none()));
+        assert_eq!(v.strip[0].title, "CH 1 slider level");
+        // the + page has I1..I8 only
+        assert!(s.jack_at((p1, deck::key_info_jack(8))).is_none());
+    }
+
+    #[test]
     fn named_switch_sides_show_on_the_strip() {
         let (mut s, e) = setup();
         let dk = add(&mut s, "Stream Deck +", 0, 0);

@@ -1,11 +1,11 @@
 name = "Stream Deck MK.2 Page"
-description = "One page of a 15-key Stream Deck (MK.2 or the original): 15 keys (push, toggle or go to a page) in its 5 x 3 layout. Wire a module's DATA port into a key's S input to show its info on that key: an A/B state, a level bar, a mute light."
+description = "One page of a 15-key Stream Deck (MK.2 or the original): 15 keys (push, toggle or go to a page) in its 5 x 3 layout. Wire a module's DATA port into a key's I input to show its info on that key: an A/B state, a level bar, a mute light."
 category = "External Connections"
 audio_kind = "deck_page"
 channels = 0
-# Base pixels. Each key sits above its K output (left) and S input (right),
+# Base pixels. Each key sits above its K output (left) and I input (right),
 # laid out like the deck. K1..K8 are jacks 1..8, K9..K15 jacks 51..57 and
-# S1..S15 jacks 61..75 (see deck::key_jack / deck::key_info_jack).
+# I1..I15 jacks 61..75 (see deck::key_jack / deck::key_info_jack).
 width = 384
 height = 272
 
@@ -19,7 +19,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S1"
+label = "I1"
 type = "input"
 x = 64
 y = 86
@@ -37,7 +37,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S2"
+label = "I2"
 type = "input"
 x = 134
 y = 86
@@ -55,7 +55,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S3"
+label = "I3"
 type = "input"
 x = 204
 y = 86
@@ -73,7 +73,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S4"
+label = "I4"
 type = "input"
 x = 274
 y = 86
@@ -91,7 +91,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S5"
+label = "I5"
 type = "input"
 x = 344
 y = 86
@@ -109,7 +109,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S6"
+label = "I6"
 type = "input"
 x = 64
 y = 162
@@ -127,7 +127,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S7"
+label = "I7"
 type = "input"
 x = 134
 y = 162
@@ -145,7 +145,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S8"
+label = "I8"
 type = "input"
 x = 204
 y = 162
@@ -163,7 +163,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S9"
+label = "I9"
 type = "input"
 x = 274
 y = 162
@@ -181,7 +181,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S10"
+label = "I10"
 type = "input"
 x = 344
 y = 162
@@ -199,7 +199,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S11"
+label = "I11"
 type = "input"
 x = 64
 y = 238
@@ -217,7 +217,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S12"
+label = "I12"
 type = "input"
 x = 134
 y = 238
@@ -235,7 +235,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S13"
+label = "I13"
 type = "input"
 x = 204
 y = 238
@@ -253,7 +253,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S14"
+label = "I14"
 type = "input"
 x = 274
 y = 238
@@ -271,7 +271,7 @@ jack_style = 2
 signal = "control"
 
 [[jacks]]
-label = "S15"
+label = "I15"
 type = "input"
 x = 344
 y = 238
