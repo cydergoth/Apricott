@@ -118,6 +118,134 @@ fn yes_no(b: bool) -> &'static str {
     }
 }
 
+/// A temperature sensor chip's reading.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Temp {
+    /// The hwmon chip name, made unique ("nvme", "nvme_2").
+    pub chip: String,
+    pub celsius: f32,
+    /// Its critical (or max) temperature, for the level bar.
+    pub high: Option<f32>,
+}
+
+/// One sample of the machine, taken by the service for System modules.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SystemSample {
+    /// Busy share of all CPUs, 0..1.
+    pub cpu: Option<f32>,
+    pub cpus: usize,
+    /// (used, total) bytes.
+    pub mem: Option<(u64, u64)>,
+    pub swap: Option<(u64, u64)>,
+    /// 1-minute load average.
+    pub load: Option<f32>,
+    pub uptime_s: Option<u64>,
+    /// Each chip's hottest sensor (the CPU package's for the CPU).
+    pub temps: Vec<Temp>,
+    /// Bytes per second (down, up) by interface, and which are physical.
+    pub net: Vec<(String, f64, f64, bool)>,
+    /// (used, total) bytes by mount point asked for.
+    pub disks: Vec<(String, Option<(u64, u64)>)>,
+}
+
+const CPU_CHIPS: &[&str] = &["coretemp", "k10temp", "zenpower", "cpu_thermal", "acpitz"];
+const DRIVE_CHIPS: &[&str] = &["nvme", "drivetemp"];
+const GPU_CHIPS: &[&str] = &["amdgpu", "nouveau", "radeon", "xe"];
+
+fn chip_base(chip: &str) -> &str {
+    // "nvme_2" -> "nvme"
+    match chip.rsplit_once('_') {
+        Some((b, n)) if n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() => b,
+        _ => chip,
+    }
+}
+
+fn gb(b: u64) -> String {
+    let g = b as f64 / 1e9;
+    if g >= 100.0 { format!("{g:.0} GB") } else { format!("{g:.1} GB") }
+}
+
+fn rate(bps: f64) -> String {
+    match bps {
+        b if b >= 1e9 => format!("{:.1} GB/s", b / 1e9),
+        b if b >= 1e6 => format!("{:.1} MB/s", b / 1e6),
+        b if b >= 1e3 => format!("{:.0} KB/s", b / 1e3),
+        b => format!("{b:.0} B/s"),
+    }
+}
+
+fn uptime(s: u64) -> String {
+    let (d, h, m) = (s / 86400, s / 3600 % 24, s / 60 % 60);
+    if d > 0 { format!("{d}d {h}h") } else if h > 0 { format!("{h}h {m}m") } else { format!("{m}m") }
+}
+
+fn short(p: Prop, s: &str) -> Prop {
+    Prop { short: s.to_string(), ..p }
+}
+
+fn share(id: &str, label: &str, s: &str, used_total: Option<(u64, u64)>) -> Prop {
+    match used_total.filter(|(_, t)| *t > 0) {
+        Some((u, t)) => {
+            let f = u as f32 / t as f32;
+            short(Prop { level: Some(f.clamp(0.0, 1.0)), ..prop(id, label, format!("{:.0}%", f * 100.0)) }, s)
+        }
+        None => short(Prop { level: Some(0.0), ..prop(id, label, "--") }, s),
+    }
+}
+
+fn temp_prop(id: &str, label: &str, s: &str, t: Option<&Temp>) -> Prop {
+    match t {
+        Some(t) => {
+            // 20 C is the bottom of the bar, the chip's critical point (or 100 C) the top
+            let high = t.high.filter(|h| (40.0..150.0).contains(h)).unwrap_or(100.0);
+            let level = ((t.celsius - 20.0) / (high - 20.0)).clamp(0.0, 1.0);
+            short(Prop { level: Some(level), ..prop(id, label, format!("{:.0}\u{b0}C", t.celsius)) }, s)
+        }
+        None => short(Prop { level: Some(0.0), ..prop(id, label, "--") }, s),
+    }
+}
+
+/// What a System module publishes for a sample.
+pub fn system_props(s: &SystemSample, cfg: &control::SystemConfig) -> Vec<Prop> {
+    let mut v = Vec::new();
+    let pct = |f: Option<f32>| f.map(|f| format!("{:.0}%", f * 100.0)).unwrap_or_else(|| "--".into());
+    v.push(short(Prop { level: Some(s.cpu.unwrap_or(0.0)), ..prop("cpu", "CPU", pct(s.cpu)) }, "CPU"));
+    let by = |chips: &[&str]| {
+        s.temps.iter().filter(|t| chips.contains(&chip_base(&t.chip))).max_by(|a, b| a.celsius.total_cmp(&b.celsius))
+    };
+    // the CPU's own chip if there is one, the ACPI zone only as a fallback
+    let cpu_t = s.temps.iter().find(|t| CPU_CHIPS[..4].contains(&chip_base(&t.chip))).or_else(|| by(&["acpitz"]));
+    v.push(temp_prop("cpu_temp", "CPU temp", "CPU", cpu_t));
+    v.push(share("mem", "Memory", "MEM", s.mem));
+    v.push(short(prop("mem_used", "Memory used", s.mem.map(|(u, _)| gb(u)).unwrap_or_else(|| "--".into())), "MEM"));
+    v.push(share("swap", "Swap", "SWAP", s.swap));
+    let load = s.load.map(|l| (l, if s.cpus > 0 { (l / s.cpus as f32).clamp(0.0, 1.0) } else { 0.0 }));
+    v.push(short(
+        Prop { level: Some(load.map(|l| l.1).unwrap_or(0.0)), ..prop("load", "Load", load.map(|l| format!("{:.2}", l.0)).unwrap_or_else(|| "--".into())) },
+        "LOAD",
+    ));
+    let path = cfg.disk_path();
+    let disk = s.disks.iter().find(|(p, _)| p == path).and_then(|(_, d)| *d);
+    v.push(share("disk", &format!("Disk {path}"), "DISK", disk));
+    v.push(short(prop("disk_free", &format!("Disk {path} free"), disk.map(|(u, t)| gb(t.saturating_sub(u))).unwrap_or_else(|| "--".into())), "FREE"));
+    v.push(temp_prop("drive_temp", "Drive temp", "DRIVE", by(DRIVE_CHIPS)));
+    if let Some(t) = by(GPU_CHIPS) {
+        v.push(temp_prop("gpu_temp", "GPU temp", "GPU", Some(t)));
+    }
+    let iface = cfg.net.trim();
+    let nets: Vec<_> = s.net.iter().filter(|(n, _, _, phys)| if iface.is_empty() { *phys } else { n == iface }).collect();
+    let (down, up) = nets.iter().fold((0.0, 0.0), |(d, u), (_, nd, nu, _)| (d + nd, u + nu));
+    let have = !s.net.is_empty();
+    let name = if iface.is_empty() { String::new() } else { format!(" {iface}") };
+    v.push(short(prop("net_down", format!("Net{name} down"), if have { rate(down) } else { "--".into() }), "DOWN"));
+    v.push(short(prop("net_up", format!("Net{name} up"), if have { rate(up) } else { "--".into() }), "UP"));
+    v.push(short(prop("uptime", "Uptime", s.uptime_s.map(uptime).unwrap_or_else(|| "--".into())), "UPTIME"));
+    for t in &s.temps {
+        v.push(temp_prop(&format!("temp.{}", t.chip), &format!("{} temp", t.chip), &t.chip, Some(t)));
+    }
+    v
+}
+
 /// How a Script module's run ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptStatus {
@@ -254,6 +382,10 @@ pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
         AudioKind::ControlMerge => {
             let on = (ctx.on)(m.uid);
             v.push(Prop { on: Some(on), ..prop("on", "Signal", yes_no(on)) });
+        }
+        // live values come from the service (system_props); before the first sample, blanks
+        AudioKind::System => {
+            v.extend(system_props(&SystemSample::default(), &control::SystemConfig::parse(&m.device_name)));
         }
         // the live output comes from the service (script_props); this is before any run
         AudioKind::Script => {
@@ -467,5 +599,65 @@ mod script_tests {
         assert_eq!(v.len(), SCRIPT_MAX_PROPS);
         assert_eq!(v.last().unwrap().id, "status");
         assert_eq!(get(&v, "output").value.chars().count(), SCRIPT_MAX_VALUE);
+    }
+}
+
+#[cfg(test)]
+mod system_tests {
+    use super::*;
+    use crate::control::SystemConfig;
+
+    fn get<'a>(v: &'a [Prop], id: &str) -> &'a Prop {
+        v.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    #[test]
+    fn formats_a_sample() {
+        let s = SystemSample {
+            cpu: Some(0.234),
+            cpus: 8,
+            mem: Some((6_100_000_000, 32_000_000_000)),
+            swap: Some((0, 0)),
+            load: Some(2.0),
+            uptime_s: Some(3 * 86400 + 4 * 3600 + 5),
+            temps: vec![
+                Temp { chip: "acpitz".into(), celsius: 30.0, high: None },
+                Temp { chip: "coretemp".into(), celsius: 60.0, high: Some(100.0) },
+                Temp { chip: "nvme".into(), celsius: 41.0, high: Some(84.8) },
+                Temp { chip: "nvme_2".into(), celsius: 47.0, high: Some(84.8) },
+            ],
+            net: vec![("eno2".into(), 1_500_000.0, 2_000.0, true), ("docker0".into(), 9e9, 9e9, false), ("wlo1".into(), 500_000.0, 0.0, true)],
+            disks: vec![("/".into(), Some((250_000_000_000, 500_000_000_000)))],
+        };
+        let v = system_props(&s, &SystemConfig::default());
+        assert_eq!((get(&v, "cpu").value.as_str(), get(&v, "cpu").level), ("23%", Some(0.234)));
+        assert_eq!(get(&v, "cpu_temp").value, "60\u{b0}C", "the CPU chip, not the ACPI zone");
+        assert_eq!(get(&v, "cpu_temp").level, Some(0.5));
+        assert_eq!(get(&v, "mem").value, "19%");
+        assert_eq!(get(&v, "mem_used").value, "6.1 GB");
+        assert_eq!(get(&v, "swap").value, "--", "no swap");
+        assert_eq!((get(&v, "load").value.as_str(), get(&v, "load").level), ("2.00", Some(0.25)));
+        assert_eq!(get(&v, "disk").value, "50%");
+        assert_eq!(get(&v, "disk_free").value, "250 GB");
+        assert_eq!(get(&v, "drive_temp").value, "47\u{b0}C", "the hottest drive");
+        assert!(!v.iter().any(|p| p.id == "gpu_temp"), "no GPU sensor, no GPU value");
+        assert_eq!(get(&v, "net_down").value, "2.0 MB/s", "physical interfaces only");
+        assert_eq!(get(&v, "net_up").value, "2 KB/s");
+        assert_eq!(get(&v, "uptime").value, "3d 4h");
+        assert_eq!(get(&v, "temp.nvme_2").value, "47\u{b0}C");
+        // one interface and another disk
+        let cfg = SystemConfig { net: "docker0".into(), disk: "/home".into(), ..Default::default() };
+        let v = system_props(&s, &cfg);
+        assert_eq!(get(&v, "net_down").value, "9.0 GB/s");
+        assert_eq!(get(&v, "net_down").label, "Net docker0 down");
+        assert_eq!(get(&v, "disk").value, "--", "not sampled yet");
+    }
+
+    #[test]
+    fn acpi_zone_is_the_cpu_fallback() {
+        let s = SystemSample { temps: vec![Temp { chip: "acpitz".into(), celsius: 35.0, high: None }], ..Default::default() };
+        let v = system_props(&s, &SystemConfig::default());
+        assert_eq!(get(&v, "cpu_temp").value, "35\u{b0}C");
+        assert_eq!(get(&v, "cpu").value, "--");
     }
 }

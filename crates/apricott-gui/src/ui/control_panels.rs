@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use apricott_common::control::{self, BoardState, CommandConfig, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig, ScriptConfig};
+use apricott_common::control::{self, BoardState, CommandConfig, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig, ScriptConfig, SystemConfig};
 use apricott_common::id::{JackId, ModuleId};
 use apricott_common::module::{jack_offset, ModuleType};
 use egui::{Color32, Pos2, Rect, Vec2};
@@ -715,6 +715,105 @@ fn script_editor(ui: &mut egui::Ui, id: egui::Id, current: &ScriptConfig) -> Opt
     let save = ui.horizontal(|ui| ui.button("Save").clicked());
     if save.inner || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         ui.memory_mut(|m| m.data.remove::<ScriptConfig>(id));
+        Some(edit)
+    } else {
+        ui.memory_mut(|m| m.data.insert_temp(id, edit));
+        None
+    }
+}
+
+// ---- system ----
+
+pub fn draw_system(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState, module_id: ModuleId, rect: Rect) {
+    let s = rect.height() / apricott_common::module::MODULE_H as f32;
+    let Some((uid, raw)) = state.modules.get(module_id).map(|m| (m.uid, m.device_name.clone())) else { return };
+    let orig = SystemConfig::parse(&raw);
+    let mut cfg = orig.clone();
+    let time = ui.ctx().input(|i| i.time);
+    let art_pos = |x: f32, y: f32| panel::art_pos(rect, x, y);
+    // the service sends a System module's values whether it's wired or not
+    let props = state.data_props.get(&(uid, control::DATA_JACK)).cloned().unwrap_or_default();
+    let get = |id: &str| props.iter().find(|p| p.id == id);
+    let val = |id: &str| get(id).map(|p| p.value.clone()).unwrap_or_else(|| "--".into());
+
+    // a summary that scrolls, click for settings
+    let lcd = super::lcd::lcd_rect(rect);
+    let summary = format!("CPU {} MEM {} {}", val("cpu"), val("mem"), val("cpu_temp"));
+    super::lcd::draw(painter, lcd, &summary, time);
+    let lr = ui.interact(lcd, egui::Id::new(("sys_lcd", module_id)), egui::Sense::click());
+    let popup = egui::Id::new(("sys_edit", module_id));
+    let editing = popup.with("edit");
+    if lr.clicked() {
+        ui.memory_mut(|m| {
+            m.data.remove::<SystemConfig>(editing);
+            m.toggle_popup(popup);
+        });
+    }
+    let mut saved = None;
+    egui::popup_below_widget(ui, popup, &lr, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.set_min_width(300.0);
+        saved = system_editor(ui, editing, &cfg);
+    });
+    if let Some(n) = saved {
+        ui.memory_mut(|m| m.close_popup());
+        cfg = n;
+    }
+    let mut hover = String::new();
+    for p in &props {
+        hover.push_str(&format!("{} ({}): {}\n", p.label, p.id, p.value));
+    }
+    hover.push_str("\nClick to pick the disk and network interface");
+    lr.on_hover_text(hover);
+
+    // sample interval
+    let every = Rect::from_center_size(art_pos(32.0, 40.0), Vec2::new(40.0, 14.0) * s);
+    let er = ui.interact(every, egui::Id::new(("sys_every", module_id)), egui::Sense::click());
+    panel::draw_button(painter, every, s, er.is_pointer_button_down_on(), true, false, &format!("{} S", cfg.every()), Color32::WHITE);
+    if er.clicked() {
+        cfg.step_every(true);
+    }
+    if er.secondary_clicked() {
+        cfg.step_every(false);
+    }
+    er.on_hover_text("How often it samples (click: longer, right-click: shorter)");
+    small_text(painter, art_pos(32.0, 50.0), s, "EVERY", Color32::from_gray(150));
+
+    // CPU, memory and CPU temperature bars
+    for (i, (id, name)) in [("cpu", "CPU"), ("mem", "MEM"), ("cpu_temp", "TEMP")].into_iter().enumerate() {
+        let y = 66.0 + 22.0 * i as f32;
+        small_text(painter, art_pos(32.0, y), s, &format!("{name} {}", val(id)), Color32::from_gray(170));
+        let bar = Rect::from_center_size(art_pos(32.0, y + 10.0), Vec2::new(44.0, 4.0) * s);
+        painter.rect_filled(bar, 1.5 * s, Color32::from_gray(30));
+        if let Some(level) = get(id).and_then(|p| p.level) {
+            let mut fill = bar;
+            fill.set_width(bar.width() * level.clamp(0.0, 1.0));
+            painter.rect_filled(fill, 1.5 * s, Color32::from_rgb(240, 160, 60));
+        }
+    }
+
+    if cfg != orig {
+        send_device(state, module_id, cfg.to_json());
+    }
+}
+
+fn system_editor(ui: &mut egui::Ui, id: egui::Id, current: &SystemConfig) -> Option<SystemConfig> {
+    let stored: Option<SystemConfig> = ui.memory(|m| m.data.get_temp(id));
+    let first = stored.is_none();
+    let mut edit = stored.unwrap_or_else(|| current.clone());
+    egui::Grid::new(id.with("grid")).num_columns(2).show(ui, |ui| {
+        ui.label("Disk:");
+        let d = ui.add(egui::TextEdit::singleline(&mut edit.disk).hint_text("/ (a mount point)").desired_width(200.0));
+        if first {
+            d.request_focus();
+        }
+        ui.end_row();
+        ui.label("Network:");
+        ui.add(egui::TextEdit::singleline(&mut edit.net).hint_text("all physical (or e.g. eno2)").desired_width(200.0));
+        ui.end_row();
+    });
+    let save = ui.horizontal(|ui| ui.button("Save").clicked());
+    if save.inner || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        ui.memory_mut(|m| m.data.remove::<SystemConfig>(id));
         Some(edit)
     } else {
         ui.memory_mut(|m| m.data.insert_temp(id, edit));

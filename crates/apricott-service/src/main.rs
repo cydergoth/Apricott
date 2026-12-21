@@ -14,6 +14,7 @@ mod registry;
 mod routing;
 mod script;
 mod service_state;
+mod sysmon;
 mod tray;
 
 use apricott_common::ipc::ServerMessage;
@@ -223,6 +224,7 @@ fn main() {
     let mut hotkeys = hotkeys::Hotkeys::spawn();
     let mut controls = control::ControlEngine::default();
     let mut scripts = script::ScriptRunner::default();
+    let mut sysmon = sysmon::SysMon::default();
     let mut decks = streamdeck::Decks::spawn();
     let mut last_meters: Vec<String> = Vec::new();
     let mut fallback_lines: Vec<String> = Vec::new();
@@ -350,6 +352,7 @@ fn main() {
             }
             let presses: Vec<u64> = controls.script_presses.drain(..).collect();
             scripts.tick(&mut state, &presses);
+            sysmon.tick(&mut state);
             if controls.on != state.detectors_on {
                 state.detectors_on = controls.on.clone();
                 state.pending_events.push(state.switch_states_msg());

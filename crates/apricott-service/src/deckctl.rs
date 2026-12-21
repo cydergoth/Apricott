@@ -371,6 +371,29 @@ mod tests {
     }
 
     #[test]
+    fn system_values_show_on_keys() {
+        let (mut s, mut e) = setup();
+        let dk = add(&mut s, "Stream Deck MK.2", 0, 0);
+        s.set_module_state(dk, DeckCfg { serial: "MK2".into(), page: 0, brightness: 50 }.to_json());
+        let p1 = add(&mut s, "Stream Deck MK.2 Page", 160, 0);
+        assert!(cable(&mut s, (dk, deck::DECK_OUT), (p1, deck::DECK_IN)));
+        let sys = add(&mut s, "System", 0, 400);
+        // D1 and D8 each carry everything
+        assert!(cable(&mut s, (sys, *control::SYSTEM_OUTS.start()), (p1, deck::key_info_jack(0))));
+        assert!(cable(&mut s, (sys, *control::SYSTEM_OUTS.end()), (p1, deck::key_info_jack(1))));
+        let mut c = PageCfg::parse("");
+        c.key_info[0].prop = "cpu".into();
+        c.key_info[1].prop = "mem".into();
+        s.set_module_state(p1, c.to_json());
+        s.system = Some(apricott_common::data::SystemSample { cpu: Some(0.5), mem: Some((1, 4)), ..Default::default() });
+        e.tick(&mut s);
+        let v = view(&s, &e, dk);
+        let k = v.keys[0].info.as_ref().expect("key 1 shows the CPU");
+        assert_eq!((k.value.as_str(), k.level), ("50%", Some(0.5)));
+        assert_eq!(v.keys[1].info.as_ref().unwrap().value, "25%");
+    }
+
+    #[test]
     fn script_output_shows_on_a_key() {
         let (mut s, mut e) = setup();
         let dk = add(&mut s, "Stream Deck MK.2", 0, 0);

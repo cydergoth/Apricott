@@ -77,6 +77,8 @@ pub struct ServiceState {
     pub detectors_on: std::collections::BTreeSet<u64>,
     /// Script modules' last run: stdout and how it ended.
     pub script_out: std::collections::HashMap<u64, (String, apricott_common::data::ScriptStatus)>,
+    /// The last machine sample, while there are System modules.
+    pub system: Option<apricott_common::data::SystemSample>,
     /// uids of modules whose device/app is absent right now.
     pub offline: Vec<u64>,
     /// PipeWire mode, not the old ALSA engine.
@@ -119,6 +121,7 @@ impl ServiceState {
             switches_on: Default::default(),
             detectors_on: Default::default(),
             script_out: Default::default(),
+            system: None,
             decks_connected: Default::default(),
             deck_list: Vec::new(),
             levels: Default::default(),
@@ -899,6 +902,7 @@ fn module_to_ipc(m: &ModuleInstance) -> IpcModule {
         AudioKind::ControlMerge => "control_merge",
         AudioKind::Command => "command",
         AudioKind::Script => "script",
+        AudioKind::System => "system",
         AudioKind::StreamDeck => "stream_deck",
         AudioKind::DeckPage => "deck_page",
     };

@@ -443,6 +443,45 @@ impl ScriptConfig {
     }
 }
 
+/// System module settings.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct SystemConfig {
+    /// Seconds between samples (0 counts as 1).
+    #[serde(default)]
+    pub every_s: u32,
+    /// The mount point the disk values are for; empty: /.
+    #[serde(default)]
+    pub disk: String,
+    /// The network interface the rates are for; empty: all physical ones.
+    #[serde(default)]
+    pub net: String,
+}
+
+/// The sample intervals the panel steps through (seconds).
+pub const SYSTEM_EVERY: [u32; 5] = [1, 2, 5, 10, 30];
+/// System modules' extra DATA outputs (each sends everything).
+pub const SYSTEM_OUTS: std::ops::RangeInclusive<u8> = 201..=208;
+
+impl SystemConfig {
+    pub fn parse(s: &str) -> Self {
+        from_json(s, SystemConfig::default)
+    }
+    pub fn to_json(&self) -> String {
+        to_json_string(self)
+    }
+    pub fn every(&self) -> u32 {
+        self.every_s.max(1)
+    }
+    pub fn disk_path(&self) -> &str {
+        if self.disk.trim().is_empty() { "/" } else { self.disk.trim() }
+    }
+    pub fn step_every(&mut self, up: bool) {
+        let i = SYSTEM_EVERY.iter().position(|e| *e >= self.every()).unwrap_or(0);
+        let n = SYSTEM_EVERY.len();
+        self.every_s = SYSTEM_EVERY[if up { (i + 1) % n } else { (i + n - 1) % n }];
+    }
+}
+
 pub fn value_text(v: f32) -> String {
     if v.abs() < 0.005 {
         "0.00".into()

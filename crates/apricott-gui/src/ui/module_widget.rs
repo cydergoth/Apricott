@@ -60,6 +60,7 @@ pub fn draw_module(
         AudioKind::ControlMerge => super::control_panels::draw_merge(ui, painter, state, module_id, slot_rect),
         AudioKind::Command => super::control_panels::draw_command(ui, painter, state, module_id, slot_rect),
         AudioKind::Script => super::control_panels::draw_script(ui, painter, state, module_id, slot_rect),
+        AudioKind::System => super::control_panels::draw_system(ui, painter, state, module_id, slot_rect),
         AudioKind::StreamDeck => super::deck_panels::draw_deck(ui, painter, state, module_id, slot_rect),
         AudioKind::DeckPage => super::deck_panels::draw_page(ui, painter, state, module_id, slot_rect, scale),
         _ if type_name == "Amplifier" => draw_gain_knob(ui, painter, state, module_id, slot_rect),
@@ -81,6 +82,7 @@ pub fn draw_module(
             | AudioKind::ControlMerge
             | AudioKind::Command
             | AudioKind::Script
+            | AudioKind::System
             | AudioKind::StreamDeck
             | AudioKind::DeckPage
     ) {

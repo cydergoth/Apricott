@@ -82,6 +82,9 @@ pub fn routed(state: &ServiceState, uid: u64) -> String {
 /// Properties published on output jack `jack` of module `uid`.
 pub fn props(state: &ServiceState, uid: u64, jack: u8) -> Vec<Prop> {
     let Some(m) = state.module_by_uid(uid).and_then(|id| state.modules.get(id)) else { return vec![] };
+    if let (AudioKind::System, Some(s)) = (m.audio_kind, &state.system) {
+        return data::system_props(s, &apricott_common::control::SystemConfig::parse(&m.device_name));
+    }
     if m.audio_kind == AudioKind::Script {
         if let Some((out, status)) = state.script_out.get(&uid) {
             let c = apricott_common::control::ScriptConfig::parse(&m.device_name);
@@ -124,11 +127,11 @@ pub fn wanted_meters(state: &ServiceState) -> Vec<String> {
 }
 
 /// Everything published on wired DATA outputs, for the GUI.
-/// Script modules' output goes too, wired or not, for their panels.
+/// Script and System modules' output goes too, wired or not, for their panels.
 pub fn entries(state: &ServiceState) -> Vec<((u64, u8), Vec<Prop>)> {
     let mut outs = wired_outputs(state);
     outs.extend(
-        state.modules.values().filter(|m| m.audio_kind == AudioKind::Script).map(|m| (m.uid, apricott_common::control::DATA_JACK)),
+        state.modules.values().filter(|m| matches!(m.audio_kind, AudioKind::Script | AudioKind::System)).map(|m| (m.uid, apricott_common::control::DATA_JACK)),
     );
     outs.sort();
     outs.dedup();

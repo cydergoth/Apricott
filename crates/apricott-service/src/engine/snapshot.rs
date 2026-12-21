@@ -39,6 +39,7 @@ pub fn build_snapshot(state: &ServiceState) -> GraphSnapshot {
             | AudioKind::ControlMerge
             | AudioKind::Command
             | AudioKind::Script
+            | AudioKind::System
             | AudioKind::StreamDeck | AudioKind::DeckPage => {
                 NodeKind::Passthrough
             }
