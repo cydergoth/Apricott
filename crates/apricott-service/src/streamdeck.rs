@@ -1,4 +1,4 @@
-//! The Stream Deck + hardware, on its own thread.
+//! Stream Deck hardware (Stream Deck + and 15-key decks), on its own thread.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -6,9 +6,37 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use apricott_common::deck::DeckModel;
 use elgato_streamdeck::info::Kind;
 use elgato_streamdeck::{DeviceStateUpdate, StreamDeck};
 use image::{DynamicImage, Rgb, RgbImage};
+
+/// The model of a deck kind Apricott can drive; None for the others.
+pub fn model_of(kind: Kind) -> Option<DeckModel> {
+    match kind {
+        Kind::Plus => Some(DeckModel::Plus),
+        Kind::Original | Kind::OriginalV2 | Kind::Mk2 | Kind::Mk2Scissor | Kind::Mk2Module | Kind::Mk2ModuleScissor => {
+            Some(DeckModel::Keys15)
+        }
+        _ => None,
+    }
+}
+
+/// What the deck is called in the GUI's deck list.
+pub fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Plus => "Stream Deck +",
+        Kind::Original | Kind::OriginalV2 => "Stream Deck",
+        Kind::Mk2 | Kind::Mk2Scissor => "Stream Deck MK.2",
+        Kind::Mk2Module | Kind::Mk2ModuleScissor => "Stream Deck MK.2 Module",
+        _ => "Stream Deck",
+    }
+}
+
+// Only the Stream Deck + has the 800x100 touch strip drawn here.
+fn has_strip(kind: Kind) -> bool {
+    kind == Kind::Plus
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DeckEvent {
@@ -49,6 +77,9 @@ pub struct DeckView {
     pub keys: Vec<KeyView>,
     pub strip: Vec<SectionView>,
     pub brightness: u8,
+    /// A message for when there's nothing to show (no page wired). Decks
+    /// without a strip show it on their first key.
+    pub notice: Option<String>,
 }
 
 // One opened deck and its thread.
@@ -60,15 +91,15 @@ struct Open {
 
 #[derive(Default)]
 struct Shared {
-    // Stream Deck + units plugged in (serials)
-    present: Vec<String>,
+    // supported Stream Decks plugged in: (serial, kind)
+    present: Vec<(String, Kind)>,
     // opened decks by serial
     open: std::collections::HashMap<String, Open>,
-    // serials some Stream Deck + module has chosen
+    // serials some Stream Deck module has chosen
     wanted: std::collections::BTreeSet<String>,
 }
 
-/// All Stream Deck + units. Only decks a module chose are opened, so other
+/// All supported Stream Decks. Only decks a module chose are opened, so other
 /// decks stay free for other apps.
 pub struct Decks {
     shared: Arc<std::sync::Mutex<Shared>>,
@@ -95,8 +126,8 @@ impl Decks {
         Decks { shared, events, last: Default::default(), enabled }
     }
 
-    /// Serials of plugged-in Stream Deck + units.
-    pub fn present(&self) -> Vec<String> {
+    /// Supported Stream Decks plugged in: (serial, kind).
+    pub fn present(&self) -> Vec<(String, Kind)> {
         self.shared.lock().map(|s| s.present.clone()).unwrap_or_default()
     }
 
@@ -144,9 +175,10 @@ fn manage(shared: Arc<std::sync::Mutex<Shared>>, ev_tx: mpsc::Sender<(String, De
     let font = load_font().map(Arc::new);
     loop {
         let _ = elgato_streamdeck::refresh_device_list(&mut api);
-        let mut present: Vec<String> =
-            elgato_streamdeck::list_devices(&api).into_iter().filter(|(k, _)| *k == Kind::Plus).map(|(_, s)| s).collect();
-        present.sort();
+        let mut present: Vec<(String, Kind)> =
+            elgato_streamdeck::list_devices(&api).into_iter().filter(|(k, _)| model_of(*k).is_some()).map(|(k, s)| (s, k)).collect();
+        present.sort_by(|a, b| a.0.cmp(&b.0));
+        present.dedup_by(|a, b| a.0 == b.0);
         let mut to_open = Vec::new();
         if let Ok(mut s) = shared.lock() {
             s.present = present.clone();
@@ -159,11 +191,11 @@ fn manage(shared: Arc<std::sync::Mutex<Shared>>, ev_tx: mpsc::Sender<(String, De
                 }
             }
             s.open.retain(|serial, o| wanted.contains(serial) || o.alive.load(Ordering::Relaxed));
-            for serial in present.iter().filter(|p| wanted.contains(*p) && !s.open.contains_key(*p)) {
-                to_open.push(serial.clone());
+            for (serial, kind) in present.iter().filter(|(p, _)| wanted.contains(p) && !s.open.contains_key(p)) {
+                to_open.push((serial.clone(), *kind));
             }
         }
-        for serial in to_open {
+        for (serial, kind) in to_open {
             let (view_tx, view_rx) = mpsc::channel();
             let stop = Arc::new(AtomicBool::new(false));
             let alive = Arc::new(AtomicBool::new(true));
@@ -176,14 +208,14 @@ fn manage(shared: Arc<std::sync::Mutex<Shared>>, ev_tx: mpsc::Sender<(String, De
                 .spawn(move || {
                     // the device must stay on the thread that opened it
                     match elgato_streamdeck::new_hidapi().map_err(|e| e.to_string()).and_then(|api| {
-                        StreamDeck::connect(&api, Kind::Plus, &serial).map_err(|e| e.to_string())
+                        StreamDeck::connect(&api, kind, &serial).map_err(|e| e.to_string())
                     }) {
                         Ok(deck) => {
-                            log::info!("Stream Deck + connected ({serial})");
+                            log::info!("{} connected ({serial})", kind_name(kind));
                             run_deck(Arc::new(deck), &serial, view_rx, ev, f, &stop);
                         }
                         Err(e) => {
-                            log::warn!("Stream Deck + {serial} can't be opened ({e}); is another app using it?");
+                            log::warn!("{} {serial} can't be opened ({e}); is another app using it?", kind_name(kind));
                             std::thread::sleep(Duration::from_secs(8)); // don't retry too often
                         }
                     }
@@ -197,10 +229,10 @@ fn manage(shared: Arc<std::sync::Mutex<Shared>>, ev_tx: mpsc::Sender<(String, De
 }
 
 #[cfg(test)]
-fn find_plus() -> Option<(hidapi::HidApi, String)> {
+fn find_deck() -> Option<(hidapi::HidApi, Kind, String)> {
     let api = elgato_streamdeck::new_hidapi().ok()?;
-    let serial = elgato_streamdeck::list_devices(&api).into_iter().find(|(k, _)| *k == Kind::Plus).map(|(_, s)| s)?;
-    Some((api, serial))
+    let (kind, serial) = elgato_streamdeck::list_devices(&api).into_iter().find(|(k, _)| model_of(*k).is_some())?;
+    Some((api, kind, serial))
 }
 
 // One deck's loop: draw what's wanted and pass input on. Ends on unplug or
@@ -259,7 +291,7 @@ fn run_deck(
             }
             Err(e) => {
                 if last_ok.elapsed() > Duration::from_secs(1) && deck.serial_number().is_err() {
-                    log::info!("Stream Deck + {serial} disconnected ({e})");
+                    log::info!("Stream Deck {serial} disconnected ({e})");
                     return;
                 }
             }
@@ -267,7 +299,7 @@ fn run_deck(
     }
     // no longer chosen by any module: leave it blank for other apps
     let _ = deck.reset();
-    log::info!("Stream Deck + {serial} released");
+    log::info!("Stream Deck {serial} released");
 }
 
 fn load_font() -> Option<FontArc> {
@@ -301,16 +333,28 @@ const AMBER: Rgb<u8> = Rgb([255, 176, 72]);
 const DARK: Rgb<u8> = Rgb([22, 24, 28]);
 
 fn draw(deck: &StreamDeck, old: Option<&DeckView>, v: &DeckView, font: &FontArc) -> Result<(), elgato_streamdeck::StreamDeckError> {
+    let kind = deck.kind();
     if old.map(|o| o.brightness) != Some(v.brightness) {
         deck.set_brightness(v.brightness.clamp(5, 100))?;
     }
-    for (i, k) in v.keys.iter().enumerate() {
-        if old.and_then(|o| o.keys.get(i)) == Some(k) {
+    // keys at the deck's own size; ones the page doesn't have are blank
+    let px = kind.key_image_format().size.0 as u32;
+    let keys = |v: &DeckView| -> Vec<KeyView> {
+        let mut keys: Vec<KeyView> = v.keys.iter().take(kind.key_count() as usize).cloned().collect();
+        keys.resize(kind.key_count() as usize, KeyView::default());
+        if let (false, Some(n)) = (has_strip(kind), &v.notice) {
+            keys[0].label = n.clone();
+        }
+        keys
+    };
+    let (new_keys, old_keys) = (keys(v), old.map(keys));
+    for (i, k) in new_keys.iter().enumerate() {
+        if old_keys.as_ref().and_then(|o| o.get(i)) == Some(k) {
             continue;
         }
-        deck.set_button_image(i as u8, DynamicImage::ImageRgb8(key_image(k, font)))?;
+        deck.set_button_image(i as u8, DynamicImage::ImageRgb8(key_image(k, font, px)))?;
     }
-    if old.map(|o| &o.strip) != Some(&v.strip) {
+    if has_strip(kind) && old.map(|o| &o.strip) != Some(&v.strip) {
         let img = strip_image(&v.strip, font);
         let rect = elgato_streamdeck::images::ImageRect::from_image(DynamicImage::ImageRgb8(img))?;
         deck.write_lcd(0, 0, &rect)?;
@@ -340,9 +384,11 @@ fn centred(img: &mut RgbImage, font: &FontArc, text: &str, cx: f32, cy: f32, siz
     imageproc::drawing::draw_text_mut(img, col, x, y, PxScale::from(size), font, text);
 }
 
-// Key image (120x120): label in the middle, wrapped if long. Lit keys are
-// amber, page keys blue-grey with a bar under the label.
-fn key_image(k: &KeyView, font: &FontArc) -> RgbImage {
+// Key image (px x px; 120 on a Stream Deck +, 72 on a MK.2): label in the
+// middle, wrapped if long. Lit keys are amber, page keys blue-grey with a bar
+// under the label.
+fn key_image(k: &KeyView, font: &FontArc, px: u32) -> RgbImage {
+    let sc = px as f32 / 120.0;
     let (bg, fg) = if k.on || k.current {
         (Rgb([120, 74, 24]), Rgb([255, 236, 200]))
     } else if k.page {
@@ -350,7 +396,7 @@ fn key_image(k: &KeyView, font: &FontArc) -> RgbImage {
     } else {
         (DARK, Rgb([200, 200, 205]))
     };
-    let mut img = RgbImage::from_pixel(120, 120, bg);
+    let mut img = RgbImage::from_pixel(px, px, bg);
     let text = k.label.trim();
     let lines: Vec<String> = if text.len() > 9 && text.contains(' ') {
         let mid = text.len() / 2;
@@ -359,14 +405,16 @@ fn key_image(k: &KeyView, font: &FontArc) -> RgbImage {
     } else {
         vec![text.to_string()]
     };
-    let size = lines.iter().map(|l| fit(font, l, 30.0, 108.0)).fold(30.0, f32::min);
+    let size = lines.iter().map(|l| fit(font, l, 30.0 * sc, 108.0 * sc)).fold(30.0 * sc, f32::min);
     let total = size * 1.1 * lines.len() as f32;
+    let mid = 60.0 * sc;
     for (i, l) in lines.iter().enumerate() {
-        centred(&mut img, font, l, 60.0, 60.0 - total / 2.0 + size * 1.1 * (i as f32 + 0.5), size, fg);
+        centred(&mut img, font, l, mid, mid - total / 2.0 + size * 1.1 * (i as f32 + 0.5), size, fg);
     }
     if k.page {
         let c = if k.current { AMBER } else { Rgb([110, 140, 190]) };
-        imageproc::drawing::draw_filled_rect_mut(&mut img, imageproc::rect::Rect::at(30, 100).of_size(60, 5), c);
+        let r = imageproc::rect::Rect::at((30.0 * sc) as i32, (100.0 * sc) as i32).of_size((60.0 * sc) as u32, (5.0 * sc).max(3.0) as u32);
+        imageproc::drawing::draw_filled_rect_mut(&mut img, r, c);
     }
     img
 }
@@ -418,8 +466,10 @@ mod tests {
     #[test]
     fn renders_keys_and_strip() {
         let Some(f) = load_font() else { return };
-        let k = key_image(&KeyView { label: "Discord Mute".into(), on: true, page: false, current: false }, &f);
+        let k = key_image(&KeyView { label: "Discord Mute".into(), on: true, page: false, current: false }, &f, 120);
         assert_eq!(k.dimensions(), (120, 120));
+        let k = key_image(&KeyView { label: "GAME".into(), on: false, page: true, current: false }, &f, 72);
+        assert_eq!(k.dimensions(), (72, 72));
         let s = strip_image(
             &vec![SectionView { title: "CH 1 level".into(), value: "-6.0 dB".into(), level: Some(0.4), on: None, marker: None, view: None }; 4],
             &f,
@@ -445,7 +495,8 @@ mod preview {
             KeyView { label: "Mic".into(), on: false, page: false, current: false },
         ];
         for (i, k) in keys.iter().enumerate() {
-            key_image(k, &f).save(dir.join(format!("key{i}.png"))).unwrap();
+            key_image(k, &f, 120).save(dir.join(format!("key{i}.png"))).unwrap();
+            key_image(k, &f, 72).save(dir.join(format!("key{i}-72.png"))).unwrap();
         }
         strip_image(
             &[
@@ -465,20 +516,21 @@ mod preview {
 mod hardware {
     use super::*;
 
-    // Real Stream Deck + check, USB only:
+    // Real Stream Deck check (the first supported one found), USB only:
     // cargo test -p apricott-service deck_hardware -- --ignored --nocapture
     #[test]
     #[ignore]
     fn deck_hardware() {
-        let (api, serial) = find_plus().expect("no Stream Deck + found");
-        let deck = StreamDeck::connect(&api, Kind::Plus, &serial).expect("open");
-        println!("opened {serial}, firmware {:?}", deck.firmware_version());
+        let (api, kind, serial) = find_deck().expect("no supported Stream Deck found");
+        let deck = StreamDeck::connect(&api, kind, &serial).expect("open");
+        println!("opened {} {serial}, firmware {:?}", kind_name(kind), deck.firmware_version());
         deck.reset().unwrap();
         let f = load_font().unwrap();
         let v = DeckView {
-            keys: (1..=8).map(|i| KeyView { label: format!("KEY {i}"), on: i == 1, page: i == 8, current: false }).collect(),
+            keys: (1..=kind.key_count()).map(|i| KeyView { label: format!("KEY {i}"), on: i == 1, page: i == kind.key_count(), current: false }).collect(),
             strip: (1..=4).map(|i| SectionView { title: format!("DIAL {i}"), value: "APRICOTT".into(), level: Some(i as f32 / 4.0), on: None, marker: None, view: None }).collect(),
             brightness: 60,
+            notice: None,
         };
         draw(&deck, None, &v, &f).unwrap();
         let reader = Arc::new(deck).get_reader();

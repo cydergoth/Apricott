@@ -156,12 +156,13 @@ impl ControlEngine {
                 AudioKind::DeckPage => {
                     // per-jack outputs (keys, dial values, dial presses)
                     let p = apricott_common::deck::PageCfg::parse(&m.device_name);
-                    for (i, k) in p.keys.iter().enumerate() {
-                        let n = apricott_common::deck::KEY_OUT + i as u8;
+                    let (keys, dials) = apricott_common::deck::page_size(m.jacks.iter().map(|j| j.jack_id_num));
+                    for (i, k) in p.keys.iter().enumerate().take(keys) {
+                        let n = apricott_common::deck::key_jack(i);
                         let on = if k.mode == apricott_common::deck::KeyMode::Toggle { k.on } else { self.deck_held.contains(&(m.uid, n)) };
                         jack_out.insert((m.uid, n), Signal::Gate { on, fade_ms: 0.0 });
                     }
-                    for (i, d) in p.dials.iter().enumerate() {
+                    for (i, d) in p.dials.iter().enumerate().take(dials) {
                         jack_out.insert((m.uid, apricott_common::deck::DIAL_OUT + i as u8), Signal::Value(d.value));
                         let n = apricott_common::deck::PRESS_OUT + i as u8;
                         let on = if d.press_toggle { d.press_on } else { self.deck_held.contains(&(m.uid, n)) };

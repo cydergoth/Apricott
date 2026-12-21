@@ -18,15 +18,16 @@ While the Apricott service is running, WirePlumber hands app-stream routing over
 - Use Hotkey Detectors to put keybinds on A/B switches, control board profiles and mutes.
 - Build control boards with per-channel sliders, mute buttons, master outputs and profiles.
 - Link a Stream Deck + and create custom pages. Assign keys and dials to actions, and show live levels, slider positions or other info from your modules on the touch strip (tap a section to flip between two views).
+- Link a 15-key Stream Deck (MK.2 or the original) and create custom pages of 15 keys.
 
-Modules so far include hardware and virtual I/O, app sources and sinks, splitters, mixers, amplifiers, A/B Selectors, A/B Switches, Key Gates, Control Boards, Hotkey Detectors, Composite Controllers and Stream Deck + handlers.
+Modules so far include hardware and virtual I/O, app sources and sinks, splitters, mixers, amplifiers, A/B Selectors, A/B Switches, Key Gates, Control Boards, Hotkey Detectors, Composite Controllers and Stream Deck + and MK.2 handlers.
 
 ## Requirements
 
 - Linux with PipeWire 1.4.2 or newer and WirePlumber 0.5 or newer, running a systemd user session. That's Arch (and Arch-based distros), current Fedora, Debian 13, Ubuntu 25.10 and Ubuntu 26.04. Ubuntu 24.04 and Mint 22 ship an older PipeWire, so they aren't supported yet.
 - Global hotkeys currently use KDE Plasma's shortcut system. I do plan on expanding support for those.
 - A few runtime bits most desktops already have: `pipewire-alsa`, ALSA, `libxkbcommon-x11` and a Vulkan or OpenGL driver. The installer checks for these.
-- A Stream Deck + is optional (the installer can add a udev rule for it, which needs sudo).
+- A Stream Deck + or 15-key Stream Deck (MK.2) is optional (the installer can add a udev rule for it, which needs sudo).
 
 ## Install
 
@@ -58,7 +59,7 @@ Make sure you name both packages, since a plain `cargo build --release` only bui
 
 It's very early and there aren't a ton of modules yet, but the core is there. I've only tested this with a few people so far, so there will be some kinks to work out. That's why 0.1.0 is out in the open.
 
-Future plans include more stylized and themed artwork, third-party modules people can create and share, support for other Stream Decks and external displays, APIs for Linux DAWs and other apps, and an audio playground for synths and custom sounds.
+Future plans include more stylized and themed artwork, third-party modules people can create and share, support for more Stream Decks (XL, Mini, Neo) and external displays, APIs for Linux DAWs and other apps, and an audio playground for synths and custom sounds.
 
 ## Found a bug?
 

@@ -225,12 +225,13 @@ pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
         }
         AudioKind::DeckPage => {
             let p = PageCfg::parse(&m.device_name);
+            let (keys, dials) = crate::deck::page_size(m.jacks.iter().map(|j| j.jack_id_num));
             v.push(prop("name", "Page name", p.name.clone()));
-            for (i, d) in p.dials.iter().enumerate() {
+            for (i, d) in p.dials.iter().enumerate().take(dials) {
                 let l = if d.label.is_empty() { format!("Dial {}", i + 1) } else { d.label.clone() };
                 v.push(Prop { level: Some(control::composite_to_pos(d.value)), ..prop(format!("d{i}.value"), l, control::value_text(d.value)) });
             }
-            for (i, k) in p.keys.iter().enumerate().filter(|(_, k)| k.mode == crate::deck::KeyMode::Toggle) {
+            for (i, k) in p.keys.iter().enumerate().take(keys).filter(|(_, k)| k.mode == crate::deck::KeyMode::Toggle) {
                 let l = if k.label.is_empty() { format!("Key {}", i + 1) } else { k.label.clone() };
                 v.push(Prop { on: Some(k.on), ..prop(format!("k{i}.on"), l, yes_no(k.on)) });
             }

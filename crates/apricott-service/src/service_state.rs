@@ -54,10 +54,10 @@ pub struct ServiceState {
     pub notices: Vec<String>,
     /// Switch modules currently on / in state B (by uid).
     pub switches_on: std::collections::BTreeSet<u64>,
-    /// Serials of chosen Stream Deck + units that are connected.
+    /// Serials of chosen Stream Decks that are connected.
     pub decks_connected: std::collections::BTreeSet<String>,
-    /// Stream Deck + units plugged in: (serial, label).
-    pub deck_list: Vec<(String, String)>,
+    /// Stream Decks plugged in: (serial, label, model).
+    pub deck_list: Vec<(String, String, apricott_common::deck::DeckModel)>,
     /// Live levels (dB, with meter fall) by node.name.
     pub levels: std::collections::HashMap<String, f32>,
     pub levels_at: Option<std::time::Instant>,

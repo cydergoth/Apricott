@@ -1,8 +1,8 @@
-//! Stream Deck + and Stream Deck Page module panels.
+//! Stream Deck (+ and MK.2) and Stream Deck Page module panels.
 
 use apricott_common::control;
 use apricott_common::data::{self, PropCtx};
-use apricott_common::deck::{self, DeckCfg, KeyMode, PageCfg};
+use apricott_common::deck::{self, DeckCfg, DeckModel, KeyMode, PageCfg};
 use apricott_common::id::ModuleId;
 use apricott_common::module::{jack_offset, AudioKind, ModuleType};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
@@ -51,14 +51,14 @@ fn shown_page(state: &AppState, deck_uid: u64) -> Option<u64> {
 
 pub fn draw_deck(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState, module_id: ModuleId, rect: Rect) {
     let s = rect.height() / apricott_common::module::MODULE_H as f32;
-    let Some((uid, raw)) = state.modules.get(module_id).map(|m| (m.uid, m.device_name.clone())) else { return };
+    let Some((uid, raw, model)) = state.modules.get(module_id).map(|m| (m.uid, m.device_name.clone(), DeckModel::of_module(&m.type_name))) else { return };
     let orig = DeckCfg::parse(&raw);
     let mut cfg = orig.clone();
     let time = ui.ctx().input(|i| i.time);
     let art_pos = |x: f32, y: f32| panel::art_pos(rect, x, y);
 
     // which deck, click to pick a plugged-in one
-    let short = |serial: &str| if serial.is_empty() { "CHOOSE DECK".to_string() } else { format!("SD+ {serial}") };
+    let short = |serial: &str| if serial.is_empty() { "CHOOSE DECK".to_string() } else { format!("{} {serial}", model.short()) };
     let lcd = super::lcd::lcd_rect(rect);
     super::lcd::draw(painter, lcd, &short(&cfg.serial), time);
     let dr = ui.interact(lcd, egui::Id::new(("deck_pick", module_id)), egui::Sense::click());
@@ -66,14 +66,15 @@ pub fn draw_deck(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
     if dr.clicked() {
         ui.memory_mut(|m| m.toggle_popup(dpop));
     }
-    let list = state.deck_list.clone();
+    // only decks of this module's model
+    let list: Vec<(String, String)> = state.deck_list.iter().filter(|(_, _, m)| *m == model).map(|(s, l, _)| (s.clone(), l.clone())).collect();
     egui::popup_below_widget(ui, dpop, &dr, egui::PopupCloseBehavior::CloseOnClick, |ui| {
         ui.set_min_width(240.0);
         if list.is_empty() {
-            ui.label("No Stream Deck + plugged in.");
+            ui.label(format!("No {} plugged in.", model.name()));
         }
         if !cfg.serial.is_empty() && !list.iter().any(|(s, _)| *s == cfg.serial) {
-            let _ = ui.selectable_label(true, format!("Stream Deck + ({}) - not plugged in", cfg.serial));
+            let _ = ui.selectable_label(true, format!("{} ({}) - not plugged in", model.name(), cfg.serial));
         }
         for (serial, label) in &list {
             if ui.selectable_label(cfg.serial == *serial, label).clicked() {
@@ -84,7 +85,7 @@ pub fn draw_deck(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
             cfg.serial.clear();
         }
     });
-    dr.on_hover_text("Click to choose which Stream Deck + this is");
+    dr.on_hover_text(format!("Click to choose which {} this is", model.name()));
 
     // page on the deck, click to choose
     let all = pages(state, uid);
@@ -143,7 +144,7 @@ fn page_layout(jacks: &[(u8, [f32; 2])], rect: Rect, s: f32) -> PageLayout {
             rect.min + Vec2::new(o[0], o[1]) * s
         })
     };
-    let keys = (0..deck::KEYS as u8).filter_map(|k| at(deck::KEY_OUT + k)).map(|p| Rect::from_center_size(p - Vec2::new(0.0, 34.0 * s), Vec2::splat(44.0 * s))).collect();
+    let keys = (0..deck::KEYS).filter_map(|k| at(deck::key_jack(k))).map(|p| Rect::from_center_size(p - Vec2::new(0.0, 34.0 * s), Vec2::splat(44.0 * s))).collect();
     let strip = (0..deck::DIALS as u8).filter_map(|i| at(deck::STRIP_IN + i)).map(|p| Rect::from_center_size(p - Vec2::new(0.0, 28.0 * s), Vec2::new(66.0, 26.0) * s)).collect();
     let dials = (0..deck::DIALS as u8)
         .filter_map(|i| Some((at(deck::DIAL_OUT + i)?, at(deck::PRESS_OUT + i)?)))
@@ -255,7 +256,7 @@ pub fn draw_page(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppStat
     nr.on_hover_text(if shown {
         "Shown on the Stream Deck. Click to rename."
     } else if my_deck.is_none() {
-        "Not on a deck yet: wire a Stream Deck + output into DECK (left edge). Click to rename."
+        "Not on a deck yet: wire a Stream Deck module's output into DECK (left edge). Click to rename."
     } else {
         "Click to rename"
     });

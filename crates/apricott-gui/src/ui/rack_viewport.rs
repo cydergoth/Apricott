@@ -938,12 +938,12 @@ mod tests {
     #[test]
     fn page_rename_takes_the_whole_name() {
         let whole = ("GAMING".to_string(), "GAMING".to_string());
-        for ty in ["Stream Deck Page"] {
+        for ty in ["Stream Deck Page", "Stream Deck MK.2 Page"] {
             assert_eq!(rename_page(ty, false, true), whole, "{ty}, keys");
             assert_eq!(rename_page(ty, true, true), whole, "{ty}, input method");
         }
         // without the fix egui keeps only the first input-method commit
-        assert_eq!(rename_page("Stream Deck Page", true, false).0, "G");
+        assert_eq!(rename_page("Stream Deck MK.2 Page", true, false).0, "G");
     }
 
     #[test]
