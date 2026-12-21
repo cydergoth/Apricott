@@ -112,17 +112,21 @@ fn run(config_rx: mpsc::Receiver<BTreeMap<KeyRef, String>>, ev_tx: mpsc::Sender<
             if registered.contains_key(uid) {
                 continue;
             }
-            let Some(code) = qt_key(combo) else {
+            let Some(codes) = qt_keys(combo) else {
                 log::warn!("module {uid:?}: can't use key '{combo}'");
                 continue;
             };
             let id = action_id(*uid);
             let r: zbus::Result<()> = accel.call("doRegister", &(id.clone(),));
-            // flags SetPresent (2) | NoAutoloading (4): use our key, not a remembered one
-            let set: zbus::Result<Vec<i32>> = accel.call("setShortcut", &(id, vec![code], 6u32));
+            // flags SetPresent (2) | NoAutoloading (4): use our keys, not remembered ones;
+            // kglobalaccel returns the keys it took, another shortcut may hold the rest
+            let set: zbus::Result<Vec<i32>> = accel.call("setShortcut", &(id, codes.clone(), 6u32));
             match (r, set) {
-                (Ok(()), Ok(got)) if got.contains(&code) => {
+                (Ok(()), Ok(got)) if codes.iter().any(|c| got.contains(c)) => {
                     log::info!("hotkey {combo} -> module {uid:?}");
+                    for c in codes.iter().filter(|c| !got.contains(c)) {
+                        log::warn!("hotkey {combo} for module {uid:?}: {} is taken by another shortcut", key_label(combo, *c));
+                    }
                     registered.insert(*uid, combo.clone());
                 }
                 (Ok(()), Ok(_)) => log::warn!("hotkey {combo} for module {uid:?} is already taken by another shortcut"),
@@ -131,6 +135,42 @@ fn run(config_rx: mpsc::Receiver<BTreeMap<KeyRef, String>>, ev_tx: mpsc::Sender<
         }
     }
     Ok(())
+}
+
+// Qt key codes are modifier bits | key; this masks the key.
+const QT_KEY_MASK: i32 = 0x01FF_FFFF;
+
+// F13-F18 reach KDE as Tools / Launch (5)-(9) with the default keymap, so
+// register both. Thanks to cydergoth (#4).
+// (F key, what it arrives as, Qt's name for it)
+const FKEY_ALIASES: [(i32, i32, &str); 6] = [
+    (0x0100_003C, 0x0100_00F1, "Tools"),      // F13: XF86Tools
+    (0x0100_003D, 0x0100_00A7, "Launch (5)"), // F14: XF86Launch5
+    (0x0100_003E, 0x0100_00A8, "Launch (6)"), // F15: XF86Launch6
+    (0x0100_003F, 0x0100_00A9, "Launch (7)"), // F16: XF86Launch7
+    (0x0100_0040, 0x0100_00AA, "Launch (8)"), // F17: XF86Launch8
+    (0x0100_0041, 0x0100_00AB, "Launch (9)"), // F18: XF86Launch9
+];
+// not F19-F24: F20-F23 are mic mute and touchpad keys
+
+/// A key combo as every Qt key code it can arrive as, the combo itself first.
+pub fn qt_keys(combo: &str) -> Option<Vec<i32>> {
+    let code = qt_key(combo)?;
+    let (mods, key) = (code & !QT_KEY_MASK, code & QT_KEY_MASK);
+    let mut codes = vec![code];
+    codes.extend(FKEY_ALIASES.iter().filter(|(f, _, _)| *f == key).map(|(_, alias, _)| mods | alias));
+    Some(codes)
+}
+
+// one of a combo's key codes as a name for the log: "Ctrl+F13" or its alias "Ctrl+Tools"
+fn key_label(combo: &str, code: i32) -> String {
+    match FKEY_ALIASES.iter().find(|(_, alias, _)| *alias == code & QT_KEY_MASK) {
+        Some((_, _, name)) => match combo.rsplit_once('+') {
+            Some((mods, _)) => format!("{mods}+{name}"),
+            None => (*name).to_string(),
+        },
+        None => combo.to_string(),
+    }
 }
 
 /// A key combo ("Ctrl+Shift+F", "F9", "Alt+Space") as a Qt key code.
@@ -192,6 +232,22 @@ mod tests {
         assert_eq!(qt_key("Alt+Space"), Some(0x0800_0020));
         assert_eq!(qt_key("Ctrl+"), None);
         assert_eq!(qt_key("Ctrl+Whatever"), None);
+    }
+
+    #[test]
+    fn f13_to_f18_also_register_their_default_keymap_keys() {
+        // values checked against QXkbCommon::keysymToQtKey in Qt 6
+        assert_eq!(qt_keys("F13"), Some(vec![0x0100_003C, 0x0100_00F1]));
+        assert_eq!(qt_keys("F18"), Some(vec![0x0100_0041, 0x0100_00AB]));
+        // modifiers carry over to the alias
+        assert_eq!(qt_keys("Ctrl+Shift+F14"), Some(vec![0x0700_003D, 0x0700_00A7]));
+        // other keys stay single
+        assert_eq!(qt_keys("F12"), Some(vec![0x0100_003B]));
+        assert_eq!(qt_keys("F19"), Some(vec![0x0100_0042]));
+        assert_eq!(qt_keys("Ctrl+"), None);
+        assert_eq!(key_label("F18", 0x0100_00AB), "Launch (9)");
+        assert_eq!(key_label("Ctrl+Shift+F13", 0x0700_00F1), "Ctrl+Shift+Tools");
+        assert_eq!(key_label("F18", 0x0100_0041), "F18");
     }
 
     #[test]

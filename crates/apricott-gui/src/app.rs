@@ -206,7 +206,25 @@ impl ApricottApp {
     }
 }
 
+// IBus on Wayland sends every key as its own input-method commit, but egui only
+// takes a commit where the session started, so start one before each commit.
+// Thanks to cydergoth (#7).
+pub(crate) fn restart_ime_before_commits(events: &mut Vec<egui::Event>) {
+    let mut i = 0;
+    while i < events.len() {
+        if matches!(events[i], egui::Event::Ime(egui::ImeEvent::Commit(_))) {
+            events.insert(i, egui::Event::Ime(egui::ImeEvent::Enabled));
+            i += 1;
+        }
+        i += 1;
+    }
+}
+
 impl eframe::App for ApricottApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        restart_ime_before_commits(&mut raw_input.events);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let now = Instant::now();
         self.state.frame_dt = self

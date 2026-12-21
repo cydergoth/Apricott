@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "apricott-common"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "log",
  "serde",
@@ -284,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "apricott-gui"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "apricott-common",
  "eframe",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "apricott-service"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ab_glyph",
  "alsa",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "apricott-sm"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "env_logger",

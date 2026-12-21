@@ -154,12 +154,12 @@ pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
         }
         AudioKind::Switch => {
             let on = (ctx.on)(m.uid);
-            let state = if m.type_name == "Key Gate" { yes_no(on) } else if on { "B" } else { "A" };
+            let state = if m.type_name == "Key Gate" { yes_no(on).to_string() } else { control::AbNames::parse(&m.device_name).side(on) };
             v.push(Prop { on: Some(on), ..prop("state", "State", state) });
         }
         AudioKind::AbRouter => {
-            let b = RouterConfig::parse(&m.device_name).b;
-            v.push(Prop { on: Some(b), ..prop("state", "State", if b { "B" } else { "A" }) });
+            let c = RouterConfig::parse(&m.device_name);
+            v.push(Prop { on: Some(c.b), ..prop("state", "State", c.names.side(c.b)) });
         }
         _ if m.type_name == "Amplifier" => {
             let g = m.device_name.trim().parse::<f32>().ok().filter(|g| g.is_finite()).unwrap_or(1.0).clamp(0.0, 2.0);
