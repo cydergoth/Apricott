@@ -57,6 +57,7 @@ pub fn draw_module(
         AudioKind::HotkeyDetector => super::control_panels::draw_detector(ui, painter, state, module_id, slot_rect),
         AudioKind::CompositeController => super::control_panels::draw_composite(ui, painter, state, module_id, slot_rect),
         AudioKind::AbRouter => super::control_panels::draw_router(ui, painter, state, module_id, slot_rect),
+        AudioKind::ControlMerge => super::control_panels::draw_merge(ui, painter, state, module_id, slot_rect),
         AudioKind::StreamDeck => super::deck_panels::draw_deck(ui, painter, state, module_id, slot_rect),
         AudioKind::DeckPage => super::deck_panels::draw_page(ui, painter, state, module_id, slot_rect, scale),
         _ if type_name == "Amplifier" => draw_gain_knob(ui, painter, state, module_id, slot_rect),
@@ -75,6 +76,7 @@ pub fn draw_module(
             | AudioKind::HotkeyDetector
             | AudioKind::CompositeController
             | AudioKind::AbRouter
+            | AudioKind::ControlMerge
             | AudioKind::StreamDeck
             | AudioKind::DeckPage
     ) {

@@ -36,6 +36,7 @@ pub fn build_snapshot(state: &ServiceState) -> GraphSnapshot {
             // PipeWire-mode modules; the old engine passes them through
             AudioKind::ApricottOutput | AudioKind::ApricottInput | AudioKind::VirtualMic | AudioKind::VirtualOutput | AudioKind::Switch
             | AudioKind::ControlBoard | AudioKind::HotkeyDetector | AudioKind::CompositeController | AudioKind::AbRouter
+            | AudioKind::ControlMerge
             | AudioKind::StreamDeck | AudioKind::DeckPage => {
                 NodeKind::Passthrough
             }

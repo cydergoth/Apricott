@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
-use apricott_common::control::{self, BoardState, CompositeConfig, HotkeyConfig, RouterConfig};
+use apricott_common::control::{self, BoardState, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig};
 use apricott_common::jack::SignalKind;
 use apricott_common::module::AudioKind;
 use apricott_sm::patch::Patch;
@@ -66,6 +66,8 @@ pub struct ControlEngine {
     // each router's side last tick, and the router outputs that were sending
     sides: HashMap<u64, bool>,
     sending: HashSet<Jack>,
+    // toggle-mode merges: the fade of the press that last flipped each one
+    merge_fades: HashMap<u64, f32>,
     // the state's load count at the last tick
     loads: u64,
     // detector uids currently on, for their lights
@@ -172,9 +174,6 @@ impl ControlEngine {
                 _ => {}
             }
         }
-        if on_now != self.on {
-            self.on = on_now;
-        }
         self.detectors.retain(|uid, _| out.contains_key(uid));
         self.deck_held.retain(|(u, _)| jack_out.contains_key(&(*u, apricott_common::deck::KEY_OUT)));
 
@@ -198,39 +197,57 @@ impl ControlEngine {
             }
         }
 
-        // ---- routers ----
-        // IN goes out on the selected side only, IN unplugged is a steady on signal.
+        // ---- routers and merges ----
+        // A router sends IN out on its selected side only, IN unplugged is a steady on
+        // signal. A merge sends one signal from its inputs out of both outputs.
         // Their outputs need this tick's inputs, so they're delivered here.
-        let mut routers: Vec<(u64, RouterConfig)> = state
+        let mut nodes: Vec<(u64, Node)> = state
             .modules
             .values()
-            .filter(|m| m.audio_kind == AudioKind::AbRouter)
-            .map(|m| (m.uid, RouterConfig::parse(&m.device_name)))
+            .filter_map(|m| match m.audio_kind {
+                AudioKind::AbRouter => Some((m.uid, Node::Router(RouterConfig::parse(&m.device_name)))),
+                AudioKind::ControlMerge => {
+                    let fade_ms = self.merge_fades.get(&m.uid).copied().unwrap_or(0.0);
+                    Some((m.uid, Node::Merge(MergeConfig::parse(&m.device_name), fade_ms)))
+                }
+                _ => None,
+            })
             .collect();
-        let ids: HashSet<u64> = routers.iter().map(|(uid, _)| *uid).collect();
+        let node_outs: HashMap<u64, &[u8]> = nodes
+            .iter()
+            .map(|(uid, n)| (*uid, match n {
+                Node::Router(_) => &[control::ROUTER_A, control::ROUTER_B][..],
+                Node::Merge(..) => &control::MERGE_OUTS[..],
+            }))
+            .collect();
         let fed: Vec<(Jack, Jack)> = state
             .cables
             .values()
             .filter_map(|c| {
                 let (&(fu, fnum, _), &(tu, tn, _)) = (owner.get(&c.from_jack)?, owner.get(&c.to_jack)?);
-                (ids.contains(&fu) && (control::ROUTER_A..=control::ROUTER_B).contains(&fnum)).then_some(((fu, fnum), (tu, tn)))
+                node_outs.get(&fu)?.contains(&fnum).then_some(((fu, fnum), (tu, tn)))
             })
             .collect();
-        // route once so routers feeding a TOGGLE are seen, flip on TOGGLE on edges,
-        // then route again with the new sides
-        route(&routers, &plugged, &fed, &mut inputs);
-        let mut router_sets: Vec<(u64, String)> = Vec::new();
+        // route once so routers and merges feeding a TOGGLE are seen, flip routers
+        // on TOGGLE on edges, then route again with the new sides
+        route(&nodes, &plugged, &fed, &mut inputs);
+        let mut node_sets: Vec<(u64, String)> = Vec::new();
         let mut toggles = HashMap::new();
-        for (uid, c) in &mut routers {
-            let on = inputs.get(&(*uid, control::ROUTER_TOGGLE)).is_some_and(|s| s.on());
-            if on && self.toggles.get(uid) == Some(&false) {
-                c.b = !c.b;
-                router_sets.push((*uid, c.to_json()));
+        for (uid, n) in &mut nodes {
+            match n {
+                Node::Router(c) => {
+                    let on = inputs.get(&(*uid, control::ROUTER_TOGGLE)).is_some_and(|s| s.on());
+                    if on && self.toggles.get(uid) == Some(&false) {
+                        c.b = !c.b;
+                        node_sets.push((*uid, c.to_json()));
+                    }
+                    toggles.insert(*uid, on);
+                }
+                Node::Merge(..) => {}
             }
-            toggles.insert(*uid, on);
         }
-        let side_flipped = routers.iter().any(|(uid, c)| self.sides.get(uid).is_some_and(|b| *b != c.b));
-        let routed = route(&routers, &plugged, &fed, &mut inputs);
+        let side_flipped = nodes.iter().any(|(uid, n)| matches!(n, Node::Router(c) if self.sides.get(uid).is_some_and(|b| *b != c.b)));
+        let mut routed = route(&nodes, &plugged, &fed, &mut inputs);
         // a side just selected counts as coming from off, so it acts at once
         if side_flipped {
             for (from, to) in &fed {
@@ -243,8 +260,41 @@ impl ControlEngine {
                 }
             }
         }
+        // a toggle merge flips on an on edge at any input (one already on at start
+        // or load isn't an edge), then its new state goes out
+        let mut merge_flipped = false;
+        for (uid, n) in &mut nodes {
+            let Node::Merge(c, fade_ms) = n else { continue };
+            if c.any {
+                continue;
+            }
+            let press = (control::MERGE_IN_FIRST..=control::MERGE_IN_LAST).find_map(|i| {
+                let sig = inputs.get(&(*uid, i)).filter(|s| s.on())?;
+                self.last_in.get(&(*uid, i)).is_some_and(|p| !p.on()).then_some(*sig)
+            });
+            if let Some(sig) = press {
+                c.on = !c.on;
+                *fade_ms = sig.fade_ms();
+                self.merge_fades.insert(*uid, sig.fade_ms());
+                node_sets.push((*uid, c.to_json()));
+                merge_flipped = true;
+            }
+        }
+        self.merge_fades.retain(|uid, _| node_outs.contains_key(uid));
+        if merge_flipped {
+            routed = route(&nodes, &plugged, &fed, &mut inputs);
+        }
+        // merges light up when on
+        for (uid, _) in nodes.iter().filter(|(_, n)| matches!(n, Node::Merge(..))) {
+            if routed.get(&(*uid, control::MERGE_OUTS[0])).is_some_and(|s| s.on()) {
+                on_now.insert(*uid);
+            }
+        }
         self.sending = routed.into_keys().collect();
-        self.sides = routers.iter().map(|(uid, c)| (*uid, c.b)).collect();
+        self.sides = nodes.iter().filter_map(|(uid, n)| match n {
+            Node::Router(c) => Some((*uid, c.b)),
+            Node::Merge(..) => None,
+        }).collect();
         self.toggles = toggles;
 
         // ---- act on inputs ----
@@ -298,10 +348,13 @@ impl ControlEngine {
             }
         }
         self.last_in = inputs;
+        if on_now != self.on {
+            self.on = on_now;
+        }
         for (uid, b) in boards {
             state.set_module_state(uid, b.to_json());
         }
-        for (uid, cfg) in composite_sets.into_iter().chain(router_sets) {
+        for (uid, cfg) in composite_sets.into_iter().chain(node_sets) {
             state.set_module_state(uid, cfg);
         }
         for (uid, on) in switch_sets {
@@ -349,28 +402,51 @@ impl ControlEngine {
     }
 }
 
-// Router outputs delivered to the inputs they feed; one pass per router
-// settles any chain of routers feeding routers. A loop of routers stops after
-// those passes too, and ends up sending nothing.
+// A module whose control outputs come from its control inputs.
+enum Node {
+    Router(RouterConfig),
+    // and the fade of the press that last flipped it (toggle mode)
+    Merge(MergeConfig, f32),
+}
+
+// Router and merge outputs delivered to the inputs they feed; one pass per
+// node settles any chain of them feeding each other. A loop stops after those
+// passes too: routers in one end up sending nothing.
 fn route(
-    routers: &[(u64, RouterConfig)],
+    nodes: &[(u64, Node)],
     plugged: &HashSet<Jack>,
     fed: &[(Jack, Jack)],
     inputs: &mut HashMap<Jack, Signal>,
 ) -> HashMap<Jack, Signal> {
     let mut routed = HashMap::new();
-    for _ in 0..routers.len() {
-        routed = routers
-            .iter()
-            .filter_map(|(uid, c)| {
-                let sig = if plugged.contains(&(*uid, control::ROUTER_IN)) {
-                    *inputs.get(&(*uid, control::ROUTER_IN))?
-                } else {
-                    Signal::Gate { on: true, fade_ms: 0.0 }
-                };
-                Some(((*uid, c.out_jack()), sig))
-            })
-            .collect();
+    for _ in 0..nodes.len() {
+        routed = HashMap::new();
+        for (uid, n) in nodes {
+            match n {
+                Node::Router(c) => {
+                    let sig = if plugged.contains(&(*uid, control::ROUTER_IN)) {
+                        let Some(s) = inputs.get(&(*uid, control::ROUTER_IN)) else { continue };
+                        *s
+                    } else {
+                        Signal::Gate { on: true, fade_ms: 0.0 }
+                    };
+                    routed.insert((*uid, c.out_jack()), sig);
+                }
+                Node::Merge(c, fade_ms) => {
+                    let sig = if c.any {
+                        let ins: Vec<Signal> =
+                            (control::MERGE_IN_FIRST..=control::MERGE_IN_LAST).filter_map(|i| inputs.get(&(*uid, i)).copied()).collect();
+                        let on = ins.iter().any(|s| s.on());
+                        Signal::Gate { on, fade_ms: ins.iter().map(|s| s.fade_ms()).fold(0.0, f32::max) }
+                    } else {
+                        Signal::Gate { on: c.on, fade_ms: *fade_ms }
+                    };
+                    for o in control::MERGE_OUTS {
+                        routed.insert((*uid, o), sig);
+                    }
+                }
+            }
+        }
         for (from, to) in fed {
             match routed.get(from) {
                 Some(&sig) => inputs.insert(*to, sig),
@@ -591,6 +667,136 @@ mod tests {
             e.tick(&mut s);
         }
         assert!(side_b(&s, r));
+    }
+
+    fn merge_cfg(s: &ServiceState, uid: u64) -> MergeConfig {
+        MergeConfig::parse(&s.modules[s.module_by_uid(uid).unwrap()].device_name)
+    }
+
+    #[test]
+    fn merge_toggles_on_a_press_at_any_input() {
+        let (mut s, mut e) = setup();
+        let page = add(&mut s, "Stream Deck Page", 0);
+        let det = add(&mut s, "Hotkey Detector", 800);
+        let m = add(&mut s, "Control Merge", 960);
+        let gate = add(&mut s, "Key Gate", 1120);
+        let key = apricott_common::deck::key_jack(0);
+        assert!(cable(&mut s, (page, key), (m, 1)));
+        assert!(cable(&mut s, (det, 1), (m, 2)));
+        assert!(cable(&mut s, (m, control::MERGE_OUTS[0]), (gate, 9)));
+        set(&mut s, det, HotkeyConfig { combo: "F9".into(), hold: true, decay_ms: 0.0, fade_ms: 0.0 }.to_json());
+        e.tick(&mut s);
+        e.tick(&mut s);
+        assert!(!s.switches_on.contains(&gate));
+
+        // the deck key (push) turns it on, saved with the rack
+        e.deck_held.insert((page, key));
+        e.tick(&mut s);
+        assert!(s.switches_on.contains(&gate));
+        assert!(merge_cfg(&s, m).on);
+        assert!(e.on.contains(&m), "lit when on");
+        // letting go isn't a press
+        e.deck_held.clear();
+        e.tick(&mut s);
+        assert!(s.switches_on.contains(&gate));
+        // the hotkey turns it off, then on again
+        press(&mut s, &mut e, det);
+        assert!(!s.switches_on.contains(&gate));
+        assert!(!e.on.contains(&m));
+        press(&mut s, &mut e, det);
+        assert!(s.switches_on.contains(&gate));
+        // held doesn't keep flipping
+        e.key(&mut s, (det, 0, true));
+        for _ in 0..3 {
+            e.tick(&mut s);
+        }
+        assert!(!s.switches_on.contains(&gate));
+        // a press on the other input while one is held still counts
+        e.deck_held.insert((page, key));
+        e.tick(&mut s);
+        assert!(s.switches_on.contains(&gate));
+        e.deck_held.clear();
+        e.key(&mut s, (det, 0, false));
+        e.tick(&mut s);
+
+        // a click on the display flips it too, and the gate follows
+        set(&mut s, m, MergeConfig { any: false, on: false }.to_json());
+        e.tick(&mut s);
+        assert!(!s.switches_on.contains(&gate));
+
+        // reloading the rack with an input held presses nothing
+        e.key(&mut s, (det, 0, true));
+        e.tick(&mut s);
+        assert!(s.switches_on.contains(&gate));
+        let saved = s.to_profile();
+        s.apply_profile(&saved);
+        e.tick(&mut s);
+        e.tick(&mut s);
+        assert!(merge_cfg(&s, m).on, "the held key isn't a new press");
+    }
+
+    #[test]
+    fn merge_any_mode_is_on_while_any_input_is() {
+        let (mut s, mut e) = setup();
+        let d1 = add(&mut s, "Hotkey Detector", 0);
+        let d2 = add(&mut s, "Hotkey Detector", 160);
+        let m = add(&mut s, "Control Merge", 320);
+        let b = add(&mut s, "Control Board 2", 480);
+        assert!(cable(&mut s, (d1, 1), (m, 3)));
+        assert!(cable(&mut s, (d2, 1), (m, 4)));
+        assert!(cable(&mut s, (m, control::MERGE_OUTS[1]), (b, control::board_jack(0, control::ROLE_MUTE))));
+        set(&mut s, d1, HotkeyConfig { combo: "F9".into(), hold: true, decay_ms: 0.0, fade_ms: 0.0 }.to_json());
+        set(&mut s, d2, HotkeyConfig { combo: "F10".into(), hold: true, decay_ms: 0.0, fade_ms: 250.0 }.to_json());
+        set(&mut s, m, MergeConfig { any: true, on: false }.to_json());
+        e.tick(&mut s);
+        assert!(!board(&s, b).columns[0].cur().mute);
+        e.key(&mut s, (d1, 0, true));
+        e.tick(&mut s);
+        assert!(board(&s, b).columns[0].cur().mute);
+        e.key(&mut s, (d2, 0, true));
+        e.tick(&mut s);
+        e.key(&mut s, (d1, 0, false));
+        e.tick(&mut s);
+        assert!(board(&s, b).columns[0].cur().mute, "d2 still held");
+        e.key(&mut s, (d2, 0, false));
+        e.tick(&mut s);
+        assert!(!board(&s, b).columns[0].cur().mute);
+        assert!(!merge_cfg(&s, m).on, "any mode keeps no state");
+    }
+
+    #[test]
+    fn merges_and_routers_chain_both_ways() {
+        let (mut s, mut e) = setup();
+        let d1 = add(&mut s, "Hotkey Detector", 0);
+        let d2 = add(&mut s, "Hotkey Detector", 160);
+        let m = add(&mut s, "Control Merge", 320);
+        let r = add(&mut s, "A/B Router", 480);
+        let m2 = add(&mut s, "Control Merge", 640);
+        let gate = add(&mut s, "Key Gate", 800);
+        // either key flips the router; its A side (IN unplugged: on) feeds a
+        // second merge whose output drives the gate
+        assert!(cable(&mut s, (d1, 1), (m, 1)));
+        assert!(cable(&mut s, (d2, 1), (m, 2)));
+        assert!(cable(&mut s, (m, control::MERGE_OUTS[0]), (r, control::ROUTER_TOGGLE)));
+        assert!(cable(&mut s, (r, control::ROUTER_B), (m2, 1)));
+        assert!(cable(&mut s, (m2, control::MERGE_OUTS[0]), (gate, 9)));
+        for d in [d1, d2] {
+            set(&mut s, d, HotkeyConfig { combo: "F9".into(), hold: true, decay_ms: 0.0, fade_ms: 0.0 }.to_json());
+        }
+        set(&mut s, m, MergeConfig { any: true, on: false }.to_json());
+        e.tick(&mut s);
+        e.tick(&mut s);
+        assert!(!side_b(&s, r));
+        press(&mut s, &mut e, d1);
+        assert!(side_b(&s, r));
+        // B newly selected counts as a press at the second merge
+        e.tick(&mut s);
+        assert!(merge_cfg(&s, m2).on);
+        assert!(s.switches_on.contains(&gate));
+        press(&mut s, &mut e, d2);
+        assert!(!side_b(&s, r));
+        e.tick(&mut s);
+        assert!(merge_cfg(&s, m2).on, "B going quiet isn't a press");
     }
 
     #[test]

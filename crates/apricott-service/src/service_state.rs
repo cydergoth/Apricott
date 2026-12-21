@@ -893,6 +893,7 @@ fn module_to_ipc(m: &ModuleInstance) -> IpcModule {
         AudioKind::HotkeyDetector => "hotkey_detector",
         AudioKind::CompositeController => "composite_controller",
         AudioKind::AbRouter => "ab_router",
+        AudioKind::ControlMerge => "control_merge",
         AudioKind::StreamDeck => "stream_deck",
         AudioKind::DeckPage => "deck_page",
     };
