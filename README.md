@@ -17,8 +17,8 @@ While the Apricott service is running, WirePlumber hands app-stream routing over
 - Split audio across multiple outputs, or amplify a specific route before it hits a mixer.
 - Use Hotkey Detectors to put keybinds on A/B switches, control board profiles and mutes.
 - Build control boards with per-channel sliders, mute buttons, master outputs and profiles.
-- Link a Stream Deck + and create custom pages. Assign keys and dials to actions, and show live levels, slider positions or other info from your modules on the touch strip (tap a section to flip between two views).
-- Link a 15-key Stream Deck (MK.2 or the original) and create custom pages of 15 keys. Wire a module's DATA port into a key to show its info on that key: an A/B state, a level bar, a mute light.
+- Link a Stream Deck + and create custom pages. Assign keys and dials to actions, and show live levels, slider positions or other info from your modules on the touch strip (tap a section to flip between two views) or on the keys themselves.
+- Link a 15-key Stream Deck (MK.2 or the original) and create custom pages of 15 keys. Its keys can show module info too: an A/B state, a level bar, a mute light.
 
 Modules so far include hardware and virtual I/O, app sources and sinks, splitters, mixers, amplifiers, A/B Selectors, A/B Switches, Key Gates, Control Boards, Hotkey Detectors, Composite Controllers and Stream Deck + and MK.2 handlers.
 

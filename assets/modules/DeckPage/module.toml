@@ -1,85 +1,157 @@
 name = "Stream Deck Page"
-description = "One page of the Stream Deck +: 8 keys (push, toggle or go to a page), 4 dials (-1..+1 value + press), 4 screen sections showing what is wired into their DATA inputs."
+description = "One page of the Stream Deck +: 8 keys (push, toggle or go to a page), 4 dials (-1..+1 value + press), 4 screen sections showing what is wired into their DATA inputs. Wire a module's DATA port into a key's I input to show its info on that key."
 category = "External Connections"
 audio_kind = "deck_page"
 channels = 0
 # Base pixels. Panel controls follow the jacks: each key sits above its K
-# output, each strip section above its S input, each dial above its D / P
-# outputs.
+# output and I input, each strip section above its S input, each dial above
+# its D / P outputs. I1..I8 are jacks 61..68 (see deck::key_info_jack).
 width = 304
 height = 320
 
 [[jacks]]
 label = "K1"
 type = "output"
-x = 47
+x = 35
 y = 86
 jack_id = 1
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "I1"
+type = "input"
+x = 59
+y = 86
+jack_id = 61
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K2"
 type = "output"
-x = 117
+x = 105
 y = 86
 jack_id = 2
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "I2"
+type = "input"
+x = 129
+y = 86
+jack_id = 62
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K3"
 type = "output"
-x = 187
+x = 175
 y = 86
 jack_id = 3
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "I3"
+type = "input"
+x = 199
+y = 86
+jack_id = 63
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K4"
 type = "output"
-x = 257
+x = 245
 y = 86
 jack_id = 4
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "I4"
+type = "input"
+x = 269
+y = 86
+jack_id = 64
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K5"
 type = "output"
-x = 47
+x = 35
 y = 162
 jack_id = 5
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "I5"
+type = "input"
+x = 59
+y = 162
+jack_id = 65
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K6"
 type = "output"
-x = 117
+x = 105
 y = 162
 jack_id = 6
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "I6"
+type = "input"
+x = 129
+y = 162
+jack_id = 66
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K7"
 type = "output"
-x = 187
+x = 175
 y = 162
 jack_id = 7
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "I7"
+type = "input"
+x = 199
+y = 162
+jack_id = 67
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K8"
 type = "output"
-x = 257
+x = 245
 y = 162
 jack_id = 8
 jack_style = 2
 signal = "control"
+
+[[jacks]]
+label = "I8"
+type = "input"
+x = 269
+y = 162
+jack_id = 68
+jack_style = 1
+signal = "data"
 
 [[jacks]]
 label = "S1"
