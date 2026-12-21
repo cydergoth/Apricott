@@ -1,147 +1,283 @@
 name = "Stream Deck MK.2 Page"
-description = "One page of a 15-key Stream Deck (MK.2 or the original): 15 keys (push, toggle or go to a page) in its 5 x 3 layout."
+description = "One page of a 15-key Stream Deck (MK.2 or the original): 15 keys (push, toggle or go to a page) in its 5 x 3 layout. Wire a module's DATA port into a key's S input to show its info on that key: an A/B state, a level bar, a mute light."
 category = "External Connections"
 audio_kind = "deck_page"
 channels = 0
-# Base pixels. Each key sits above its K output, laid out like the deck.
-# K1..K8 are jacks 1..8 and K9..K15 are jacks 51..57 (see deck::key_jack).
+# Base pixels. Each key sits above its K output (left) and S input (right),
+# laid out like the deck. K1..K8 are jacks 1..8, K9..K15 jacks 51..57 and
+# S1..S15 jacks 61..75 (see deck::key_jack / deck::key_info_jack).
 width = 384
 height = 272
 
 [[jacks]]
 label = "K1"
 type = "output"
-x = 52
+x = 40
 y = 86
 jack_id = 1
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S1"
+type = "input"
+x = 64
+y = 86
+jack_id = 61
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K2"
 type = "output"
-x = 122
+x = 110
 y = 86
 jack_id = 2
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S2"
+type = "input"
+x = 134
+y = 86
+jack_id = 62
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K3"
 type = "output"
-x = 192
+x = 180
 y = 86
 jack_id = 3
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S3"
+type = "input"
+x = 204
+y = 86
+jack_id = 63
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K4"
 type = "output"
-x = 262
+x = 250
 y = 86
 jack_id = 4
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S4"
+type = "input"
+x = 274
+y = 86
+jack_id = 64
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K5"
 type = "output"
-x = 332
+x = 320
 y = 86
 jack_id = 5
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S5"
+type = "input"
+x = 344
+y = 86
+jack_id = 65
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K6"
 type = "output"
-x = 52
+x = 40
 y = 162
 jack_id = 6
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S6"
+type = "input"
+x = 64
+y = 162
+jack_id = 66
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K7"
 type = "output"
-x = 122
+x = 110
 y = 162
 jack_id = 7
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S7"
+type = "input"
+x = 134
+y = 162
+jack_id = 67
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K8"
 type = "output"
-x = 192
+x = 180
 y = 162
 jack_id = 8
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S8"
+type = "input"
+x = 204
+y = 162
+jack_id = 68
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K9"
 type = "output"
-x = 262
+x = 250
 y = 162
 jack_id = 51
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S9"
+type = "input"
+x = 274
+y = 162
+jack_id = 69
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K10"
 type = "output"
-x = 332
+x = 320
 y = 162
 jack_id = 52
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S10"
+type = "input"
+x = 344
+y = 162
+jack_id = 70
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K11"
 type = "output"
-x = 52
+x = 40
 y = 238
 jack_id = 53
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S11"
+type = "input"
+x = 64
+y = 238
+jack_id = 71
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K12"
 type = "output"
-x = 122
+x = 110
 y = 238
 jack_id = 54
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S12"
+type = "input"
+x = 134
+y = 238
+jack_id = 72
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K13"
 type = "output"
-x = 192
+x = 180
 y = 238
 jack_id = 55
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S13"
+type = "input"
+x = 204
+y = 238
+jack_id = 73
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K14"
 type = "output"
-x = 262
+x = 250
 y = 238
 jack_id = 56
 jack_style = 2
 signal = "control"
 
 [[jacks]]
+label = "S14"
+type = "input"
+x = 274
+y = 238
+jack_id = 74
+jack_style = 1
+signal = "data"
+
+[[jacks]]
 label = "K15"
 type = "output"
-x = 332
+x = 320
 y = 238
 jack_id = 57
 jack_style = 2
 signal = "control"
+
+[[jacks]]
+label = "S15"
+type = "input"
+x = 344
+y = 238
+jack_id = 75
+jack_style = 1
+signal = "data"
 
 [[jacks]]
 label = ""
