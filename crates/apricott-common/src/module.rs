@@ -39,6 +39,8 @@ pub enum AudioKind {
     Script,
     /// System: CPU, memory, temperatures, disk and network as data.
     System,
+    /// GPU: load, temperature, VRAM, power, fan and clock of a graphics card as data.
+    Gpu,
     /// A Stream Deck (the hardware: + or 15-key): status, current page, brightness.
     StreamDeck,
     /// One page of a Stream Deck: 8 keys, 4 dials, 4 strip sections (+), or 15 keys (MK.2).

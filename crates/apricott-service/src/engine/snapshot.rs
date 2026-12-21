@@ -40,6 +40,7 @@ pub fn build_snapshot(state: &ServiceState) -> GraphSnapshot {
             | AudioKind::Command
             | AudioKind::Script
             | AudioKind::System
+            | AudioKind::Gpu
             | AudioKind::StreamDeck | AudioKind::DeckPage => {
                 NodeKind::Passthrough
             }

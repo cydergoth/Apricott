@@ -3,6 +3,7 @@ mod control;
 mod dataprops;
 mod deckctl;
 mod engine;
+mod gpumon;
 mod streamdeck;
 mod hotkeys;
 mod ipc;
@@ -225,6 +226,7 @@ fn main() {
     let mut controls = control::ControlEngine::default();
     let mut scripts = script::ScriptRunner::default();
     let mut sysmon = sysmon::SysMon::default();
+    let mut gpumon = gpumon::GpuMon::default();
     let mut decks = streamdeck::Decks::spawn();
     let mut last_meters: Vec<String> = Vec::new();
     let mut fallback_lines: Vec<String> = Vec::new();
@@ -353,6 +355,7 @@ fn main() {
             let presses: Vec<u64> = controls.script_presses.drain(..).collect();
             scripts.tick(&mut state, &presses);
             sysmon.tick(&mut state);
+            gpumon.tick(&mut state);
             if controls.on != state.detectors_on {
                 state.detectors_on = controls.on.clone();
                 state.pending_events.push(state.switch_states_msg());

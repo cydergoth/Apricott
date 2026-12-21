@@ -371,6 +371,26 @@ mod tests {
     }
 
     #[test]
+    fn gpu_values_show_on_keys() {
+        let (mut s, mut e) = setup();
+        let dk = add(&mut s, "Stream Deck MK.2", 0, 0);
+        s.set_module_state(dk, DeckCfg { serial: "MK2".into(), page: 0, brightness: 50 }.to_json());
+        let p1 = add(&mut s, "Stream Deck MK.2 Page", 160, 0);
+        assert!(cable(&mut s, (dk, deck::DECK_OUT), (p1, deck::DECK_IN)));
+        let g = add(&mut s, "GPU", 0, 400);
+        s.set_module_state(g, control::GpuConfig { index: 1, ..Default::default() }.to_json());
+        assert!(cable(&mut s, (g, 203), (p1, deck::key_info_jack(0))));
+        let mut c = PageCfg::parse("");
+        c.key_info[0].prop = "gpu_temp".into();
+        s.set_module_state(p1, c.to_json());
+        s.gpus.insert(0, apricott_common::data::GpuSample { celsius: Some(40.0), ..Default::default() });
+        s.gpus.insert(1, apricott_common::data::GpuSample { celsius: Some(71.0), ..Default::default() });
+        e.tick(&mut s);
+        let v = view(&s, &e, dk);
+        assert_eq!(v.keys[0].info.as_ref().expect("key 1 shows GPU 2").value, "71\u{b0}C", "the module's own GPU");
+    }
+
+    #[test]
     fn system_values_show_on_keys() {
         let (mut s, mut e) = setup();
         let dk = add(&mut s, "Stream Deck MK.2", 0, 0);

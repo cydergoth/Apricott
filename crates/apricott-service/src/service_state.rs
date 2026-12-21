@@ -79,6 +79,8 @@ pub struct ServiceState {
     pub script_out: std::collections::HashMap<u64, (String, apricott_common::data::ScriptStatus)>,
     /// The last machine sample, while there are System modules.
     pub system: Option<apricott_common::data::SystemSample>,
+    /// The last GPU samples by index, while there are GPU modules.
+    pub gpus: std::collections::BTreeMap<u32, apricott_common::data::GpuSample>,
     /// uids of modules whose device/app is absent right now.
     pub offline: Vec<u64>,
     /// PipeWire mode, not the old ALSA engine.
@@ -122,6 +124,7 @@ impl ServiceState {
             detectors_on: Default::default(),
             script_out: Default::default(),
             system: None,
+            gpus: Default::default(),
             decks_connected: Default::default(),
             deck_list: Vec::new(),
             levels: Default::default(),
@@ -903,6 +906,7 @@ fn module_to_ipc(m: &ModuleInstance) -> IpcModule {
         AudioKind::Command => "command",
         AudioKind::Script => "script",
         AudioKind::System => "system",
+        AudioKind::Gpu => "gpu",
         AudioKind::StreamDeck => "stream_deck",
         AudioKind::DeckPage => "deck_page",
     };

@@ -482,6 +482,34 @@ impl SystemConfig {
     }
 }
 
+/// GPU module settings.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct GpuConfig {
+    /// Seconds between samples (0 counts as 1).
+    #[serde(default)]
+    pub every_s: u32,
+    /// Which GPU: NVIDIA ones first (driver order), then AMD ones.
+    #[serde(default)]
+    pub index: u32,
+}
+
+impl GpuConfig {
+    pub fn parse(s: &str) -> Self {
+        from_json(s, GpuConfig::default)
+    }
+    pub fn to_json(&self) -> String {
+        to_json_string(self)
+    }
+    pub fn every(&self) -> u32 {
+        self.every_s.max(1)
+    }
+    pub fn step_every(&mut self, up: bool) {
+        let i = SYSTEM_EVERY.iter().position(|e| *e >= self.every()).unwrap_or(0);
+        let n = SYSTEM_EVERY.len();
+        self.every_s = SYSTEM_EVERY[if up { (i + 1) % n } else { (i + n - 1) % n }];
+    }
+}
+
 pub fn value_text(v: f32) -> String {
     if v.abs() < 0.005 {
         "0.00".into()

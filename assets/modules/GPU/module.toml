@@ -1,0 +1,77 @@
+name = "GPU"
+description = "A graphics card's load, temperature, VRAM, power, fan, clocks and encoder load as data, e.g. for Stream Deck keys. NVIDIA (through the driver) and AMD cards. DATA and D1-D8 each send all of it (one cable per jack), and each key picks the value it shows. Click the display to pick the GPU."
+category = "Control"
+audio_kind = "gpu"
+channels = 0
+
+[[jacks]]
+label = "D1"
+type = "output"
+x = 16
+y = 150
+jack_id = 201
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D2"
+type = "output"
+x = 48
+y = 150
+jack_id = 202
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D3"
+type = "output"
+x = 16
+y = 176
+jack_id = 203
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D4"
+type = "output"
+x = 48
+y = 176
+jack_id = 204
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D5"
+type = "output"
+x = 16
+y = 202
+jack_id = 205
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D6"
+type = "output"
+x = 48
+y = 202
+jack_id = 206
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D7"
+type = "output"
+x = 16
+y = 228
+jack_id = 207
+jack_style = 2
+signal = "data"
+
+[[jacks]]
+label = "D8"
+type = "output"
+x = 48
+y = 228
+jack_id = 208
+jack_style = 2
+signal = "data"

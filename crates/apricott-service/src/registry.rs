@@ -178,6 +178,7 @@ fn load_module_toml(dir: &Path) -> Result<ModuleType, String> {
         Some("command") => AudioKind::Command,
         Some("script") => AudioKind::Script,
         Some("system") => AudioKind::System,
+        Some("gpu") => AudioKind::Gpu,
         Some("stream_deck") => AudioKind::StreamDeck,
         Some("deck_page") => AudioKind::DeckPage,
         Some("passthrough") | None => AudioKind::Passthrough,

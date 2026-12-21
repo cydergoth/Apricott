@@ -246,6 +246,62 @@ pub fn system_props(s: &SystemSample, cfg: &control::SystemConfig) -> Vec<Prop> 
     v
 }
 
+/// One sample of a GPU, taken by the service for GPU modules. None: the
+/// card or driver doesn't report it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct GpuSample {
+    pub name: Option<String>,
+    /// Shader / memory-controller / encoder / decoder load, 0..1.
+    pub util: Option<f32>,
+    pub mem_util: Option<f32>,
+    pub encoder: Option<f32>,
+    pub decoder: Option<f32>,
+    pub celsius: Option<f32>,
+    /// Where it starts to slow down, for the level bar.
+    pub slowdown: Option<f32>,
+    /// (used, total) bytes of video memory.
+    pub vram: Option<(u64, u64)>,
+    pub watts: Option<f32>,
+    pub watts_limit: Option<f32>,
+    /// Fan speed, 0..1.
+    pub fan: Option<f32>,
+    pub clock_mhz: Option<u32>,
+    pub mem_clock_mhz: Option<u32>,
+    /// Why there is nothing to show ("no GPU 1").
+    pub error: Option<String>,
+}
+
+fn frac_prop(id: &str, label: &str, s: &str, f: Option<f32>) -> Prop {
+    short(
+        Prop { level: Some(f.unwrap_or(0.0).clamp(0.0, 1.0)), ..prop(id, label, f.map(|f| format!("{:.0}%", f * 100.0)).unwrap_or_else(|| "--".into())) },
+        s,
+    )
+}
+
+/// What a GPU module publishes for a sample.
+pub fn gpu_props(g: &GpuSample) -> Vec<Prop> {
+    let dash = || "--".to_string();
+    let mut v = vec![frac_prop("gpu", "GPU", "GPU", g.util)];
+    let t = g.celsius.map(|c| Temp { chip: String::new(), celsius: c, high: g.slowdown });
+    v.push(temp_prop("gpu_temp", "GPU temp", "GPU", t.as_ref()));
+    v.push(share("vram", "VRAM", "VRAM", g.vram));
+    v.push(short(prop("vram_used", "VRAM used", g.vram.map(|(u, _)| gb(u)).unwrap_or_else(dash)), "VRAM"));
+    let power_level = match (g.watts, g.watts_limit) {
+        (Some(w), Some(l)) if l > 0.0 => Some((w / l).clamp(0.0, 1.0)),
+        _ => None,
+    };
+    v.push(short(Prop { level: power_level, ..prop("power", "GPU power", g.watts.map(|w| format!("{w:.0} W")).unwrap_or_else(dash)) }, "POWER"));
+    v.push(frac_prop("fan", "GPU fan", "FAN", g.fan));
+    v.push(short(prop("clock", "GPU clock", g.clock_mhz.map(|c| format!("{c} MHz")).unwrap_or_else(dash)), "CLOCK"));
+    v.push(short(prop("mem_clock", "VRAM clock", g.mem_clock_mhz.map(|c| format!("{c} MHz")).unwrap_or_else(dash)), "MEMCLK"));
+    v.push(frac_prop("mem_util", "VRAM load", "MEMBUS", g.mem_util));
+    v.push(frac_prop("encoder", "Encoder", "ENC", g.encoder));
+    v.push(frac_prop("decoder", "Decoder", "DEC", g.decoder));
+    let name = g.error.clone().or_else(|| g.name.clone()).unwrap_or_else(dash);
+    v.push(Prop { on: Some(g.error.is_none() && g.name.is_some()), ..short(prop("name", "GPU name", name), "GPU") });
+    v
+}
+
 /// How a Script module's run ended.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptStatus {
@@ -383,6 +439,8 @@ pub fn module_props(m: &ModuleInstance, ctx: &PropCtx) -> Vec<Prop> {
             let on = (ctx.on)(m.uid);
             v.push(Prop { on: Some(on), ..prop("on", "Signal", yes_no(on)) });
         }
+        // live values come from the service (gpu_props); before the first sample, blanks
+        AudioKind::Gpu => v.extend(gpu_props(&GpuSample::default())),
         // live values come from the service (system_props); before the first sample, blanks
         AudioKind::System => {
             v.extend(system_props(&SystemSample::default(), &control::SystemConfig::parse(&m.device_name)));
@@ -659,5 +717,47 @@ mod system_tests {
         let v = system_props(&s, &SystemConfig::default());
         assert_eq!(get(&v, "cpu_temp").value, "35\u{b0}C");
         assert_eq!(get(&v, "cpu").value, "--");
+    }
+}
+
+#[cfg(test)]
+mod gpu_tests {
+    use super::*;
+
+    #[test]
+    fn formats_a_gpu_sample() {
+        let g = GpuSample {
+            name: Some("NVIDIA GeForce RTX 5080".into()),
+            util: Some(0.13),
+            mem_util: Some(0.05),
+            encoder: Some(0.0),
+            decoder: None,
+            celsius: Some(55.0),
+            slowdown: Some(90.0),
+            vram: Some((1364 << 20, 16303 << 20)),
+            watts: Some(30.2),
+            watts_limit: Some(360.0),
+            fan: Some(0.0),
+            clock_mhz: Some(1110),
+            mem_clock_mhz: Some(405),
+            error: None,
+        };
+        let v = gpu_props(&g);
+        let get = |id: &str| v.iter().find(|p| p.id == id).unwrap();
+        assert_eq!((get("gpu").value.as_str(), get("gpu").level), ("13%", Some(0.13)));
+        assert_eq!(get("gpu_temp").value, "55\u{b0}C");
+        assert_eq!(get("gpu_temp").level, Some(0.5), "20 C to the slowdown point");
+        assert_eq!(get("vram").value, "8%");
+        assert_eq!(get("vram_used").value, "1.4 GB");
+        assert_eq!(get("power").value, "30 W");
+        assert!((get("power").level.unwrap() - 30.2 / 360.0).abs() < 1e-6);
+        assert_eq!(get("clock").value, "1110 MHz");
+        assert_eq!(get("decoder").value, "--");
+        assert_eq!((get("name").value.as_str(), get("name").on), ("NVIDIA GeForce RTX 5080", Some(true)));
+        // nothing to read
+        let v = gpu_props(&GpuSample { error: Some("NO GPU 1".into()), ..Default::default() });
+        let n = v.iter().find(|p| p.id == "name").unwrap();
+        assert_eq!((n.value.as_str(), n.on), ("NO GPU 1", Some(false)));
+        assert_eq!(v[0].value, "--");
     }
 }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use apricott_common::control::{self, BoardState, CommandConfig, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig, ScriptConfig, SystemConfig};
+use apricott_common::control::{self, BoardState, CommandConfig, CompositeConfig, HotkeyConfig, MergeConfig, RouterConfig, ScriptConfig, SystemConfig, GpuConfig};
 use apricott_common::id::{JackId, ModuleId};
 use apricott_common::module::{jack_offset, ModuleType};
 use egui::{Color32, Pos2, Rect, Vec2};
@@ -818,5 +818,79 @@ fn system_editor(ui: &mut egui::Ui, id: egui::Id, current: &SystemConfig) -> Opt
     } else {
         ui.memory_mut(|m| m.data.insert_temp(id, edit));
         None
+    }
+}
+
+// ---- gpu ----
+
+pub fn draw_gpu(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState, module_id: ModuleId, rect: Rect) {
+    let s = rect.height() / apricott_common::module::MODULE_H as f32;
+    let Some((uid, raw)) = state.modules.get(module_id).map(|m| (m.uid, m.device_name.clone())) else { return };
+    let orig = GpuConfig::parse(&raw);
+    let mut cfg = orig.clone();
+    let time = ui.ctx().input(|i| i.time);
+    let art_pos = |x: f32, y: f32| panel::art_pos(rect, x, y);
+    let props = state.data_props.get(&(uid, control::DATA_JACK)).cloned().unwrap_or_default();
+    let get = |id: &str| props.iter().find(|p| p.id == id);
+    let val = |id: &str| get(id).map(|p| p.value.clone()).unwrap_or_else(|| "--".into());
+
+    // a summary that scrolls (or why there is none), click to pick the GPU
+    let lcd = super::lcd::lcd_rect(rect);
+    let found = get("name").and_then(|p| p.on).unwrap_or(false);
+    let summary = if found || get("name").is_none() {
+        format!("GPU {} {} {}", val("gpu"), val("gpu_temp"), val("power"))
+    } else {
+        val("name")
+    };
+    super::lcd::draw(painter, lcd, &summary, time);
+    let lr = ui.interact(lcd, egui::Id::new(("gpu_lcd", module_id)), egui::Sense::click());
+    let popup = egui::Id::new(("gpu_pick", module_id));
+    if lr.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup));
+    }
+    egui::popup_below_widget(ui, popup, &lr, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.set_min_width(220.0);
+        ui.horizontal(|ui| {
+            ui.label("GPU number:");
+            let mut n = cfg.index + 1;
+            if ui.add(egui::DragValue::new(&mut n).range(1..=8)).changed() {
+                cfg.index = n - 1;
+            }
+        });
+        ui.small("NVIDIA cards first, in driver order, then AMD ones.");
+    });
+    let mut hover = String::new();
+    for p in &props {
+        hover.push_str(&format!("{} ({}): {}\n", p.label, p.id, p.value));
+    }
+    hover.push_str("\nClick to pick the GPU");
+    lr.on_hover_text(hover);
+
+    let every = Rect::from_center_size(art_pos(32.0, 40.0), Vec2::new(40.0, 14.0) * s);
+    let er = ui.interact(every, egui::Id::new(("gpu_every", module_id)), egui::Sense::click());
+    panel::draw_button(painter, every, s, er.is_pointer_button_down_on(), true, false, &format!("{} S", cfg.every()), Color32::WHITE);
+    if er.clicked() {
+        cfg.step_every(true);
+    }
+    if er.secondary_clicked() {
+        cfg.step_every(false);
+    }
+    er.on_hover_text("How often it samples (click: longer, right-click: shorter)");
+    small_text(painter, art_pos(32.0, 50.0), s, "EVERY", Color32::from_gray(150));
+
+    for (i, (id, name)) in [("gpu", "GPU"), ("vram", "VRAM"), ("gpu_temp", "TEMP")].into_iter().enumerate() {
+        let y = 66.0 + 22.0 * i as f32;
+        small_text(painter, art_pos(32.0, y), s, &format!("{name} {}", val(id)), Color32::from_gray(170));
+        let bar = Rect::from_center_size(art_pos(32.0, y + 10.0), Vec2::new(44.0, 4.0) * s);
+        painter.rect_filled(bar, 1.5 * s, Color32::from_gray(30));
+        if let Some(level) = get(id).and_then(|p| p.level) {
+            let mut fill = bar;
+            fill.set_width(bar.width() * level.clamp(0.0, 1.0));
+            painter.rect_filled(fill, 1.5 * s, Color32::from_rgb(240, 160, 60));
+        }
+    }
+
+    if cfg != orig {
+        send_device(state, module_id, cfg.to_json());
     }
 }
