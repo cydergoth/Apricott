@@ -186,12 +186,17 @@ impl ControlEngine {
         }
         let mut inputs: HashMap<Jack, Signal> = HashMap::new();
         let mut plugged = HashSet::new();
+        // inputs fed by a latching source (a toggle key): each change is a press
+        let mut latched = HashSet::new();
         for c in state.cables.values() {
             let (Some(&(fu, fnum, fs)), Some(&(tu, tn, _))) = (owner.get(&c.from_jack), owner.get(&c.to_jack)) else { continue };
             if fs != SignalKind::Control {
                 continue;
             }
             plugged.insert((tu, tn));
+            if state.module_by_uid(fu).and_then(|id| state.modules.get(id)).is_some_and(|m| latching(m, fnum)) {
+                latched.insert((tu, tn));
+            }
             if let Some(sig) = jack_out.get(&(fu, fnum)).or_else(|| out.get(&fu)) {
                 inputs.insert((tu, tn), *sig);
             }
@@ -260,8 +265,9 @@ impl ControlEngine {
                 }
             }
         }
-        // a toggle merge flips on an on edge at any input (one already on at start
-        // or load isn't an edge), then its new state goes out
+        // a toggle merge flips on a press at any input, then its new state goes
+        // out: an on edge, or any change from a toggle key, since each of its presses
+        // is one. A signal already there at start or load isn't a press.
         let mut merge_flipped = false;
         for (uid, n) in &mut nodes {
             let Node::Merge(c, fade_ms) = n else { continue };
@@ -269,8 +275,10 @@ impl ControlEngine {
                 continue;
             }
             let press = (control::MERGE_IN_FIRST..=control::MERGE_IN_LAST).find_map(|i| {
-                let sig = inputs.get(&(*uid, i)).filter(|s| s.on())?;
-                self.last_in.get(&(*uid, i)).is_some_and(|p| !p.on()).then_some(*sig)
+                let sig = inputs.get(&(*uid, i))?;
+                let prev = self.last_in.get(&(*uid, i))?;
+                let press = if latched.contains(&(*uid, i)) { prev.on() != sig.on() } else { sig.on() && !prev.on() };
+                press.then_some(*sig)
             });
             if let Some(sig) = press {
                 c.on = !c.on;
@@ -399,6 +407,26 @@ impl ControlEngine {
                 }
             }
         }
+    }
+}
+
+// Whether control output `jack` of `m` latches: toggled on by one press, off
+// by the next (a toggle-mode Hotkey Detector, a Stream Deck toggle key or dial press).
+fn latching(m: &apricott_common::module::ModuleInstance, jack: u8) -> bool {
+    use apricott_common::deck::{self, KeyMode, PageCfg};
+    match m.audio_kind {
+        AudioKind::HotkeyDetector => !HotkeyConfig::parse(&m.device_name).hold,
+        AudioKind::DeckPage => {
+            let p = PageCfg::parse(&m.device_name);
+            match deck::key_of_jack(jack) {
+                Some(k) => p.keys.get(k).is_some_and(|k| k.mode == KeyMode::Toggle),
+                None if (deck::PRESS_OUT..deck::PRESS_OUT + deck::DIALS as u8).contains(&jack) => {
+                    p.dials.get((jack - deck::PRESS_OUT) as usize).is_some_and(|d| d.press_toggle)
+                }
+                None => false,
+            }
+        }
+        _ => false,
     }
 }
 
@@ -733,6 +761,37 @@ mod tests {
         e.tick(&mut s);
         e.tick(&mut s);
         assert!(merge_cfg(&s, m).on, "the held key isn't a new press");
+    }
+
+    #[test]
+    fn merge_flips_on_every_press_of_a_toggle_key() {
+        let (mut s, mut e) = setup();
+        let det = add(&mut s, "Hotkey Detector", 0);
+        let page = add(&mut s, "Stream Deck MK.2 Page", 160);
+        let m = add(&mut s, "Control Merge", 640);
+        let sw = add(&mut s, "A/B Switch", 800);
+        let key = apricott_common::deck::key_jack(2);
+        assert!(cable(&mut s, (det, 1), (m, 1)));
+        assert!(cable(&mut s, (page, key), (m, 2)));
+        assert!(cable(&mut s, (m, control::MERGE_OUTS[0]), (sw, 9)));
+        // a toggle-mode detector: on at one press, off at the next
+        set(&mut s, det, HotkeyConfig { combo: "F18".into(), hold: false, decay_ms: 0.0, fade_ms: 0.0 }.to_json());
+        let mut p = apricott_common::deck::PageCfg::parse(&s.modules[s.module_by_uid(page).unwrap()].device_name);
+        p.keys[2].mode = apricott_common::deck::KeyMode::Toggle;
+        set(&mut s, page, p.to_json());
+        e.tick(&mut s);
+        e.tick(&mut s);
+        for want in [true, false, true] {
+            press(&mut s, &mut e, det);
+            assert_eq!(s.switches_on.contains(&sw), want, "each hotkey press flips it");
+        }
+        // a toggle key on the deck: each press flips the key, and the merge
+        for want in [false, true] {
+            p.keys[2].on = !p.keys[2].on;
+            set(&mut s, page, p.to_json());
+            e.tick(&mut s);
+            assert_eq!(s.switches_on.contains(&sw), want, "each deck press flips it");
+        }
     }
 
     #[test]

@@ -487,7 +487,7 @@ pub fn draw_merge(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppSta
         cfg.any = !cfg.any;
     }
     mr.on_hover_text(
-        "Toggle: a press at any input flips the output (wire push or hold keys). Any: the output is on while any input is on.",
+        "Toggle: each press at any input flips the output (push, hold or toggle keys). Any: the output is on while any input is on.",
     );
     small_text(painter, art_pos(32.0, 50.0), s, "MODE", Color32::from_gray(150));
     small_text(painter, art_pos(32.0, 78.0), s, "INPUTS", Color32::from_gray(150));
