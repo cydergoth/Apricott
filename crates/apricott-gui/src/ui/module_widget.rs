@@ -387,7 +387,35 @@ fn draw_switch(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState,
     let gate = type_name == "Key Gate";
 
     let time = ui.ctx().input(|i| i.time);
-    super::lcd::draw(painter, super::lcd::lcd_rect(rect), type_name, time);
+    let lcd = super::lcd::lcd_rect(rect);
+    if gate {
+        super::lcd::draw(painter, lcd, type_name, time);
+    } else {
+        // the side in use by name, once named; click to name the sides
+        let names = state.modules.get(module_id).map(|m| apricott_common::control::AbNames::parse(&m.device_name)).unwrap_or_default();
+        super::lcd::draw(painter, lcd, &if names.any() { names.side(on) } else { type_name.to_string() }, time);
+        let lr = ui.interact(lcd, egui::Id::new(("switch_lcd", module_id)), egui::Sense::click());
+        let popup = egui::Id::new(("switch_names", module_id));
+        let editing = popup.with("edit");
+        if lr.clicked() {
+            ui.memory_mut(|m| {
+                m.data.remove::<apricott_common::control::AbNames>(editing);
+                m.toggle_popup(popup);
+            });
+        }
+        let mut new = None;
+        egui::popup_below_widget(ui, popup, &lr, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.set_min_width(240.0);
+            new = ab_names_editor(ui, editing, &names);
+        });
+        if let Some(n) = new {
+            ui.memory_mut(|m| m.close_popup());
+            if n != names {
+                send_device(state, module_id, n.to_json());
+            }
+        }
+        lr.on_hover_text("Click to name sides A and B (e.g. Analog / Headphone)");
+    }
 
     // button + light
     let center = egui::pos2(rect.center().x, rect.min.y + 85.0 * scale);
@@ -409,6 +437,40 @@ fn draw_switch(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState,
     }
     if ui.input(|i| i.pointer.any_pressed()) && resp.hovered() {
         state.send_ipc_cmd(apricott_common::ipc::ClientMessage::SetSwitch { uid, on: true });
+    }
+}
+
+/// Text boxes for an A/B module's side names, editing a copy kept under `id`
+/// (remove it to start again from `current`). The names on Save or Enter.
+pub(crate) fn ab_names_editor(ui: &mut egui::Ui, id: egui::Id, current: &apricott_common::control::AbNames) -> Option<apricott_common::control::AbNames> {
+    let stored: Option<apricott_common::control::AbNames> = ui.memory(|m| m.data.get_temp(id));
+    let first = stored.is_none();
+    let mut edit = stored.unwrap_or_else(|| current.clone());
+    ui.label("Side names, shown instead of A and B (here and on Stream Deck keys):");
+    egui::Grid::new(id.with("grid")).num_columns(2).show(ui, |ui| {
+        ui.label("A:");
+        let a = ui.text_edit_singleline(&mut edit.name_a);
+        if first {
+            a.request_focus();
+        }
+        ui.end_row();
+        ui.label("B:");
+        ui.text_edit_singleline(&mut edit.name_b);
+        ui.end_row();
+    });
+    let save = ui.horizontal(|ui| {
+        let save = ui.button("Save").clicked();
+        if ui.button("Clear").on_hover_text("Back to A and B").clicked() {
+            edit = Default::default();
+        }
+        save
+    });
+    if save.inner || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        ui.memory_mut(|m| m.data.remove::<apricott_common::control::AbNames>(id));
+        Some(edit)
+    } else {
+        ui.memory_mut(|m| m.data.insert_temp(id, edit));
+        None
     }
 }
 

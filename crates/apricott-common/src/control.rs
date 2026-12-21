@@ -256,11 +256,53 @@ impl CompositeConfig {
     }
 }
 
+/// Names for the two sides of an A/B module ("Analog" / "Headphone"), shown
+/// instead of A and B wherever its state is shown. Empty: "A" / "B".
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+pub struct AbNames {
+    #[serde(default)]
+    pub name_a: String,
+    #[serde(default)]
+    pub name_b: String,
+}
+
+impl AbNames {
+    /// An A/B Switch or A/B Selector's names (its settings are only these).
+    pub fn parse(s: &str) -> Self {
+        if s.trim_start().starts_with('{') {
+            from_json(s, AbNames::default)
+        } else {
+            AbNames::default()
+        }
+    }
+    pub fn to_json(&self) -> String {
+        if self.name_a.trim().is_empty() && self.name_b.trim().is_empty() {
+            String::new()
+        } else {
+            to_json_string(self)
+        }
+    }
+    /// What side B (`b`) or A is called.
+    pub fn side(&self, b: bool) -> String {
+        let (name, letter) = if b { (&self.name_b, "B") } else { (&self.name_a, "A") };
+        if name.trim().is_empty() {
+            letter.to_string()
+        } else {
+            name.trim().to_string()
+        }
+    }
+    pub fn any(&self) -> bool {
+        !(self.name_a.trim().is_empty() && self.name_b.trim().is_empty())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
 pub struct RouterConfig {
     /// Output B is selected; otherwise A.
     #[serde(default)]
     pub b: bool,
+    #[serde(default, flatten)]
+    pub names: AbNames,
 }
 
 // A/B Router inputs are IN 1, TOGGLE 2; outputs are A 3, B 4.
@@ -293,6 +335,26 @@ pub fn value_text(v: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ab_side_names() {
+        let n = AbNames { name_a: "Analog".into(), name_b: " Headphone ".into() };
+        assert_eq!((n.side(false), n.side(true)), ("Analog".to_string(), "Headphone".to_string()));
+        assert_eq!(AbNames::parse(&n.to_json()), n);
+        // unnamed: the letters, and nothing stored
+        let blank = AbNames::default();
+        assert_eq!((blank.side(false), blank.side(true)), ("A".to_string(), "B".to_string()));
+        assert_eq!(blank.to_json(), "");
+        // an old switch setting ("hold|key") isn't names
+        assert_eq!(AbNames::parse("hold|Ctrl+F"), blank);
+        // a name with | is never read as an old hotkey setting
+        let piped = AbNames { name_a: "Line|In".into(), name_b: String::new() }.to_json();
+        assert_eq!(crate::module::switch_config(&piped).1, "");
+        // routers keep their state, and older ones (no names) still load
+        let r = RouterConfig { b: true, names: n.clone() };
+        assert_eq!(RouterConfig::parse(&r.to_json()), r);
+        assert_eq!(RouterConfig::parse(r#"{"b":true}"#), RouterConfig { b: true, names: AbNames::default() });
+    }
 
     #[test]
     fn taper_ends_and_unity() {
