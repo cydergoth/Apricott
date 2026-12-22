@@ -48,3 +48,8 @@ y = 236
 jack_id = 1
 jack_style = 1
 signal = "control"
+
+[[gutters]]
+name = "At the foot, below the D1 to IN jacks"
+y = 256
+slots = 6

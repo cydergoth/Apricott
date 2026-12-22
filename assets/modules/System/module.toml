@@ -75,3 +75,8 @@ y = 228
 jack_id = 208
 jack_style = 2
 signal = "data"
+
+[[gutters]]
+name = "At the foot, below the D1 to D8 jacks"
+y = 256
+slots = 6

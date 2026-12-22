@@ -287,3 +287,18 @@ y = 28
 jack_id = 40
 jack_style = 1
 signal = "data"
+
+[[gutters]]
+name = "Below the K1 to I5 jacks"
+y = 106
+slots = 6
+
+[[gutters]]
+name = "Below the K6 to I10 jacks"
+y = 182
+slots = 6
+
+[[gutters]]
+name = "At the foot, below the K11 to I15 jacks"
+y = 272
+slots = 6
