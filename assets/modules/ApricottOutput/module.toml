@@ -28,3 +28,13 @@ y = 150
 jack_id = 10
 jack_style = 2
 signal = "control"
+
+[[gutters]]
+name = "Below the OUT jacks"
+y = 115
+slots = 2
+
+[[gutters]]
+name = "Below the VOL jacks"
+y = 170
+slots = 2
