@@ -273,8 +273,10 @@ fn ease_gutter_ends(route: &mut Vec<crate::cable::routing::RoutePt>, mounted: &m
                 break;
             }
             let ((c, d, ends), j) = (route[stop], route[jack].0);
-            // only along a gutter, with the plug off to its side
-            if d.y.abs() > 1e-3 || (j.y - c.y).abs() < 2.0 * r - eps {
+            // only along a gutter, with the plug off to its side: a gutter above a row of
+            // inputs has its lowest groove only a radius and a half over them
+            let aside = (j.y - c.y).abs();
+            if d.y.abs() > 1e-3 || aside < tight - eps {
                 break;
             }
             // the way the cable goes on from the jack's end of the gutter
@@ -284,8 +286,12 @@ fn ease_gutter_ends(route: &mut Vec<crate::cable::routing::RoutePt>, mounted: &m
             let ahead = (c.x - j.x) * away;
             let gap = ahead - half;
             if gap >= lead - eps {
-                // well short of the jack: on along the groove to the turn
-                route[stop] = channel(j.x + away * lead, c.x + away * half, c.y, ends);
+                // well short of the jack: on along the groove to the turn. Unless the plug
+                // is close beside the groove, as a jack off the card often is: the
+                // router's own curve gets there
+                if aside >= 2.0 * r - eps {
+                    route[stop] = channel(j.x + away * lead, c.x + away * half, c.y, ends);
+                }
                 break;
             }
             if gap >= tight - eps || ahead <= -2.0 * lead + eps {
@@ -302,7 +308,7 @@ fn ease_gutter_ends(route: &mut Vec<crate::cable::routing::RoutePt>, mounted: &m
                 mounted.remove(stop - 1);
                 continue;
             }
-            route[stop] = channel(near, near + away, c.y, ends);
+            route[stop] = channel(near, near + away * scale, c.y, ends);
             break;
         }
     }
@@ -1376,6 +1382,15 @@ mod tests {
         ease_gutter_ends(&mut route, &mut vec![true, true], 1.0);
         assert_eq!(route.len(), 4);
         assert_eq!(span(route[2]), (200.0 - tight - 1.0, 200.0 - tight));
+        // the same in a gutter above a row of inputs, the groove only a radius and a
+        // half over the jack (it used to run on past the jack and loop back up)
+        let mut route = vec![jack(-300.0, 320.0), clip(40.0), clip(200.0), jack(200.0, 324.0)];
+        ease_gutter_ends(&mut route, &mut vec![true, true], 1.0);
+        assert_eq!(span(route[2]), (200.0 - tight - 1.0, 200.0 - tight));
+        // and at any zoom: the turn's stub is a base pixel long, not a screen one
+        let mut route: Vec<_> = [jack(-300.0, 320.0), clip(40.0), clip(200.0), jack(200.0, 324.0)].iter().map(|(p, d, e)| (pos2(p.x * 0.5, p.y * 0.5), *d * 0.5, e.map(|x| x * 0.5))).collect();
+        ease_gutter_ends(&mut route, &mut vec![true, true], 0.5);
+        assert_eq!(span(route[2]), ((200.0 - tight - 1.0) * 0.5, (200.0 - tight) * 0.5));
         // a clip a little short of it, as at a card's edge: left be, a tighter turn out of it
         let mut route = vec![jack(-300.0, 320.0), clip(160.0), jack(200.0, 250.0)];
         ease_gutter_ends(&mut route, &mut vec![true], 1.0);
@@ -1415,17 +1430,25 @@ mod tests {
         // on the 16 px grid, as on a Control Board: a channel run on to exactly 2.5
         // radii short of its jack, and a jack exactly 2 radii below the gutter line.
         // Both sat right on a line and flipped shape from one zoom step to the next
-        let cases: [(Vec<crate::cable::routing::RoutePt>, Vec<bool>); 2] = [
+        // and two gutters running the same way, the cable stepping down from one to the
+        // next: every place for the step costs the same, and which one won flipped with
+        // the zoom (from a real rack: a webcam's gutter to an A/B Selector's B gutter)
+        let cases: [(Vec<crate::cable::routing::RoutePt>, Vec<bool>); 3] = [
             (vec![jack(0.0, 0.0), (pos2(100.0, 41.0), vec2(10.5, 0.0), [48.0, 12.0]), jack(772.0, 372.0)], vec![true]),
             (
                 vec![jack(0.0, 0.0), (pos2(195.5, 281.0), vec2(10.5, 0.0), [12.0, 24.0]), (pos2(388.5, 287.0), vec2(10.5, 0.0), [12.0, 72.0]), jack(404.0, 319.0)],
                 vec![true, true],
             ),
+            (
+                vec![jack(1180.0, 63.0), (pos2(1113.0, 113.0), vec2(27.0, 0.0), [12.0, 24.0]), (pos2(951.5, 165.0), vec2(10.5, 0.0), [12.0, 24.0]), jack(940.0, 191.0)],
+                vec![true, true],
+            ),
         ];
         for (route, mounted) in &cases {
             let base = routed_at(route, mounted, 1.0);
-            for k in 0..=150 {
-                let s = 0.5 + k as f32 * 0.01;
+            // the whole zoom range
+            for k in 0..=375 {
+                let s = 0.25 + k as f32 * 0.01;
                 let at = routed_at(route, mounted, s);
                 let d = off_by(&at, &base).max(off_by(&base, &at));
                 assert!(d < 1.0, "zoom {s}: {d:.1} px off the zoom-1 shape");

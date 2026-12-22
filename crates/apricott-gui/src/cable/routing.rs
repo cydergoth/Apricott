@@ -53,7 +53,7 @@ pub fn route_paths(routes: &[&[RoutePt]], scale: f32) -> Vec<Vec<Pos2>> {
     for chains in &plans {
         for c in chains {
             for i in 1..c.stops.len() {
-                let l = link_frame(c, i);
+                let l = link_frame(c, i, scale);
                 let b = bundles.entry(l.key).or_insert_with(|| Bundle::new(l.s, l.u, l.e, l.v));
                 b.add(l.os, l.oe);
             }
@@ -67,7 +67,7 @@ pub fn route_paths(routes: &[&[RoutePt]], scale: f32) -> Vec<Vec<Pos2>> {
             for c in chains {
                 let links: Vec<Link> = (1..c.stops.len())
                     .map(|i| {
-                        let l = link_frame(c, i);
+                        let l = link_frame(c, i, scale);
                         match centre.get(&l.key) {
                             Some(cl) => cl.cable_link(l.os, l.oe, l.rev),
                             None => Link::SBend,
@@ -156,7 +156,9 @@ struct LinkFrame {
     rev: bool,
 }
 
-fn link_frame(c: &Plan, i: usize) -> LinkFrame {
+// `scale`: screen px per base px. Links are matched in base px, so the same ones
+// bundle at every zoom
+fn link_frame(c: &Plan, i: usize, scale: f32) -> LinkFrame {
     let (p, q) = (c.stops[i - 1], c.stops[i]);
     let (dp, dq) = (c.dirs[i - 1], c.dirs[i]);
     // centre line of the clip through all its slots
@@ -164,7 +166,7 @@ fn link_frame(c: &Plan, i: usize) -> LinkFrame {
     let (xs, xe) = (p.0 + dp * p.2, q.0 - dq * q.2);
     let (bs, be) = (mid(p) + dp * p.2, mid(q) - dq * q.2);
     let k = |a: Pos2, u: Vec2, b: Pos2, v: Vec2| -> LinkKey {
-        let i = |x: f32| x.round() as i32;
+        let i = |x: f32| (x / scale).round() as i32;
         let d = |x: f32| (x * 64.0).round() as i32;
         [i(a.x), i(a.y), d(u.x), d(u.y), i(b.x), i(b.y), d(v.x), d(v.y)]
     };
@@ -436,8 +438,10 @@ fn choose_signs(a: Pos2, stops: &[(Pos2, Vec2, f32, [f32; 2])], b: Pos2, r: f32,
     const S: [f32; 2] = [1.0, -1.0];
     let entry = |i: usize, s: usize| stops[i].0 - stops[i].1 * S[s] * stops[i].2;
     let exit = |i: usize, s: usize| stops[i].0 + stops[i].1 * S[s] * stops[i].2;
-    // terminal behind the channel: costs the U-turn round the clip's end,
-    // less the straight cable it replaces
+    // terminal behind the channel: costs the U-turn round the clip's end, less the
+    // straight cable it replaces, and its half turn as much as two corners between
+    // clips cost (see `route_cost`): left out, a loop round a clip came out as cheap
+    // as passing it the other way with a corner or two more
     let behind = |i: usize, p: Pos2, t: Pos2, ahead: f32| {
         if ahead >= r {
             return 0.0;
@@ -445,7 +449,7 @@ fn choose_signs(a: Pos2, stops: &[(Pos2, Vec2, f32, [f32; 2])], b: Pos2, r: f32,
         // measured from the clip's middle so all its slots agree
         let (ax, e) = (stops[i].1, stops[i].3);
         let mid = p + Vec2::new(-ax.y, ax.x) * (e[0] - e[1]) * 0.5;
-        uturn_side(p, ax, e, t, scale).2 + 2.0 * r - (t - mid).length()
+        uturn_side(p, ax, e, t, scale).2 + 2.0 * r - (t - mid).length() + std::f32::consts::PI * r * 3.0
     };
     let k = stops.len();
     let mut cost = vec![[0.0f32; 2]; k];
@@ -482,6 +486,11 @@ struct Conn {
 }
 
 // straight, S-bend for a small sideways offset, else cheapest orthogonal route
+// Costs closer than this (in corner radii) are a tie, kept by the first shape tried:
+// equal shapes differ only by rounding, which changes with the zoom, and the cable
+// would flip between them as it zooms
+const TIE: f32 = 0.02;
+
 fn connect(p: Pos2, u: Vec2, q: Pos2, v: Vec2, r: f32) -> Conn {
     let d = q - p;
     let f = d.dot(u);
@@ -504,11 +513,19 @@ fn connect(p: Pos2, u: Vec2, q: Pos2, v: Vec2, r: f32) -> Conn {
             let lo_hi = |a: [f32; 2]| (a[0].min(a[1]), a[0].max(a[1]));
             let (x0, x1) = lo_hi(xs);
             let (y0, y1) = lo_hi(ys);
-            let mut pats: Vec<Vec<Pos2>> = vec![vec![Pos2::new(q1.x, p1.y)], vec![Pos2::new(p1.x, q1.y)]];
-            for mx in [(x0 + x1) * 0.5, x1 + 2.0 * r, x0 - 2.0 * r] {
+            // a Z costs the same wherever its middle run goes: the halfway one comes
+            // first, so it's the one kept (see `TIE`)
+            let (mx, my) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+            let mut pats: Vec<Vec<Pos2>> = vec![
+                vec![Pos2::new(mx, p1.y), Pos2::new(mx, q1.y)],
+                vec![Pos2::new(p1.x, my), Pos2::new(q1.x, my)],
+                vec![Pos2::new(q1.x, p1.y)],
+                vec![Pos2::new(p1.x, q1.y)],
+            ];
+            for mx in [x1 + 2.0 * r, x0 - 2.0 * r] {
                 pats.push(vec![Pos2::new(mx, p1.y), Pos2::new(mx, q1.y)]);
             }
-            for my in [(y0 + y1) * 0.5, y1 + 2.0 * r, y0 - 2.0 * r] {
+            for my in [y1 + 2.0 * r, y0 - 2.0 * r] {
                 pats.push(vec![Pos2::new(p1.x, my), Pos2::new(q1.x, my)]);
             }
             for pat in pats {
@@ -525,7 +542,7 @@ fn connect(p: Pos2, u: Vec2, q: Pos2, v: Vec2, r: f32) -> Conn {
                     continue;
                 }
                 if let Some(c) = route_cost(&verts, &segs, r) {
-                    if best.as_ref().is_none_or(|b| c < b.0) {
+                    if best.as_ref().is_none_or(|b| c < b.0 - TIE * r) {
                         best = Some((c, verts[2..verts.len() - 2].to_vec()));
                     }
                 }
@@ -677,6 +694,26 @@ fn fillet(verts: &[Pos2], segs: &[Seg], radii: &[f32]) -> Vec<Pos2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cable_passes_its_last_clip_towards_its_jack_rather_than_loop_back() {
+        // from a real rack: in along a clip far off to the left, then a clip standing
+        // upright under the A/B Selector, the CTRL plug straight above it. Down through
+        // it and round a U-turn back up cost about as much as dipping under it and up
+        // through it, the turn's bend uncounted; the loop won
+        let route: Vec<RoutePt> = vec![
+            (Pos2::new(-18.0, 966.0), Vec2::ZERO, [0.0; 2]),
+            (Pos2::new(135.5, 332.0), Vec2::new(10.5, 0.0), [48.0, 12.0]),
+            (Pos2::new(908.0, 359.5), Vec2::new(0.0, 10.5), [12.0, 12.0]),
+            (Pos2::new(904.0, 4.0), Vec2::ZERO, [0.0; 2]),
+        ];
+        let path = route_path(&route, 1.0);
+        // up through the clip: nothing of it below the clip's foot but the dip into it
+        let low = path.iter().filter(|p| p.x > 700.0).map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(low < 410.0, "loops down to y {low}");
+        let at = |y: f32| path.iter().position(|p| p.x > 900.0 && (p.y - y).abs() < 3.0);
+        assert!(at(370.0) < at(349.0), "passes the clip downwards");
+    }
 
     fn dirs(pts: &[Pos2]) -> Vec<Vec2> {
         pts.windows(2).filter(|w| (w[1] - w[0]).length() > 1e-3).map(|w| (w[1] - w[0]).normalized()).collect()
