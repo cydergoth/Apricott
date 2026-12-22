@@ -9,6 +9,15 @@ pub fn draw(painter: &egui::Painter, top: &egui::Painter, state: &mut AppState, 
         let dt = state.frame_dt;
         let scale = state.rack.scale;
 
+        // zoomed or panned since the last step: the ropes go with the canvas
+        let view = (rack_origin, scale);
+        if let Some(was) = state.physics_view.filter(|was| *was != view) {
+            for p in state.cable_physics.values_mut().chain(state.drag_cable_physics.as_mut()) {
+                p.reframe(was, view);
+            }
+        }
+        state.physics_view = Some(view);
+
         // cables follow a module being dragged
         let delta = state.drag_delta();
         let selected = state.selected.clone();

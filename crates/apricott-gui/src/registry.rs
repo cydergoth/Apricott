@@ -6,7 +6,11 @@ use serde::Deserialize;
 use apricott_common::jack::{JackDef, JackKind, SignalKind};
 use apricott_common::module::{AudioKind, ModuleType};
 
+use crate::decor::GutterDef;
+
 static MODULES: OnceLock<Vec<ModuleType>> = OnceLock::new();
+// each module type's cable gutters, by type name
+static GUTTERS: OnceLock<std::collections::HashMap<String, Vec<GutterDef>>> = OnceLock::new();
 
 #[derive(Deserialize)]
 struct ModuleToml {
@@ -30,6 +34,24 @@ struct ModuleToml {
     width: Option<i32>,
     #[serde(default)]
     height: Option<i32>,
+    // cable gutters; none listed: one along the foot
+    #[serde(default)]
+    gutters: Vec<GutterToml>,
+}
+
+#[derive(Deserialize)]
+struct GutterToml {
+    // line it opens at, base px from the top of the module
+    y: f32,
+    // slots of the clips it takes
+    #[serde(default = "default_slots")]
+    slots: u8,
+    #[serde(default)]
+    name: String,
+}
+
+fn default_slots() -> u8 {
+    crate::decor::GUTTER_SLOTS
 }
 
 fn default_channels() -> u32 {
@@ -51,8 +73,15 @@ struct JackToml {
 }
 
 pub fn load_modules(base_path: &str) {
-    let modules = scan_module_dirs(base_path);
+    let (modules, gutters): (Vec<ModuleType>, Vec<(String, Vec<GutterDef>)>) =
+        scan_module_dirs(base_path).into_iter().map(|(m, g)| { let n = m.name.clone(); (m, (n, g)) }).unzip();
     let _ = MODULES.set(modules);
+    let _ = GUTTERS.set(gutters.into_iter().collect());
+}
+
+/// The cable gutters a module type has, top down (none for an unknown type).
+pub fn gutter_defs(name: &str) -> &'static [GutterDef] {
+    GUTTERS.get().and_then(|g| g.get(name)).map(|v| v.as_slice()).unwrap_or(&[])
 }
 
 pub fn all_module_types() -> Vec<ModuleType> {
@@ -65,7 +94,7 @@ pub fn find_module_type(name: &str) -> Option<ModuleType> {
         .and_then(|modules| modules.iter().find(|m| m.name == name).cloned())
 }
 
-fn scan_module_dirs(base_path: &str) -> Vec<ModuleType> {
+fn scan_module_dirs(base_path: &str) -> Vec<(ModuleType, Vec<GutterDef>)> {
     let base = Path::new(base_path);
     let mut modules = Vec::new();
 
@@ -90,7 +119,7 @@ fn scan_module_dirs(base_path: &str) -> Vec<ModuleType> {
 
         match load_module_toml(&path) {
             Ok(module_type) => {
-                log::info!("Loaded module: {} from {:?}", module_type.name, path);
+                log::info!("Loaded module: {} from {:?}", module_type.0.name, path);
                 modules.push(module_type);
             }
             Err(e) => {
@@ -99,11 +128,11 @@ fn scan_module_dirs(base_path: &str) -> Vec<ModuleType> {
         }
     }
 
-    modules.sort_by(|a, b| a.name.cmp(&b.name));
+    modules.sort_by(|a, b| a.0.name.cmp(&b.0.name));
     modules
 }
 
-fn load_module_toml(dir: &Path) -> Result<ModuleType, String> {
+fn load_module_toml(dir: &Path) -> Result<(ModuleType, Vec<GutterDef>), String> {
     let toml_path = dir.join("module.toml");
     let content = std::fs::read_to_string(&toml_path)
         .map_err(|e| format!("Failed to read {:?}: {}", toml_path, e))?;
@@ -188,7 +217,13 @@ fn load_module_toml(dir: &Path) -> Result<ModuleType, String> {
         }
     };
 
-    Ok(ModuleType {
+    let mut gutters: Vec<GutterDef> =
+        parsed.gutters.into_iter().map(|g| GutterDef { y: g.y, slots: crate::decor::clip_slots(g.slots.max(1)), name: g.name }).collect();
+    if gutters.is_empty() {
+        gutters.push(GutterDef::foot(size[1]));
+    }
+    gutters.sort_by(|a, b| a.y.total_cmp(&b.y));
+    Ok((ModuleType {
         name: parsed.name,
         description: parsed.description,
         asset_dir: dir.to_string_lossy().to_string(),
@@ -199,5 +234,5 @@ fn load_module_toml(dir: &Path) -> Result<ModuleType, String> {
         channels: parsed.channels,
         category: parsed.category,
         size,
-    })
+    }, gutters))
 }

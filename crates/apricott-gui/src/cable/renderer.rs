@@ -300,17 +300,21 @@ fn leave_down(segments: &mut [[Pos2; 4]], bend: f32) {
     let s = &mut segments[0];
     let len = s[0].distance(s[3]);
     s[1] = s[0] + egui::vec2(0.0, (len * 0.5).max(bend.min(len)));
-    // next node nearly straight above: loop round underneath
-    let dx = s[3].x - s[0].x;
-    if s[3].y >= s[0].y || dx.abs() >= bend {
+    // next node nearly straight above: loop round underneath. Faded in from two bends
+    // aside to one, and over half a bend above, not switched: the cable sags to about
+    // the same place at every zoom, and a hard line there would flip it as it zooms
+    let (dx, up) = (s[3].x - s[0].x, s[0].y - s[3].y);
+    let w = ((2.0 - dx.abs() / bend.max(1e-3)).clamp(0.0, 1.0) * (up / (0.5 * bend).max(1e-3)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if w <= 0.0 {
         return;
     }
-    s[2] = Pos2::new(s[0].x + dx.signum() * bend, s[1].y);
+    let side = if dx == 0.0 { 1.0 } else { dx.signum() };
+    s[2] = s[2] + (Pos2::new(s[0].x + side * bend, s[1].y) - s[2]) * w;
     let (p2, p3) = (s[2], s[3]);
     // and leave it the way it arrives, so no corner
     if let Some(next) = segments.get_mut(1) {
         let d = (p3 - p2).normalized();
-        next[1] = p3 + d * next[0].distance(next[1]);
+        next[1] = next[1] + (p3 + d * next[0].distance(next[1]) - next[1]) * w;
     }
 }
 
@@ -414,7 +418,12 @@ fn lead_out(pts: &mut Vec<Pos2>, dir: egui::Vec2, lead: f32, reach: f32, min_r: 
     let target = pts[k];
     let along = if k + 1 < pts.len() { pts[k + 1] - pts[k] } else { pts[k] - pts[k - 1] };
     let along = if along.length() > 0.01 { along.normalized() } else { (target - out).normalized() };
-    let d = (out.distance(target).max(1.0) * 0.4).max(min_r);
+    // the bend's floor gives way to the room ahead when the route carries on that
+    // way close by (a clip just under an upright plug): a full bend would dive past
+    // it and loop back
+    let room = (target - out).dot(dir);
+    let floor = if room >= min_r * 0.5 { min_r.min(room) } else { min_r };
+    let d = (out.distance(target).max(1.0) * 0.4).max(floor);
     let (p0, p1, p2, p3) = (out, out + dir * d, target - along * d, target);
     let curve: Vec<Pos2> = (1..16)
         .map(|i| {
@@ -466,4 +475,28 @@ fn dist_to_polyline(p: Pos2, pts: &[Pos2]) -> f32 {
             p.distance(a + ab * t)
         })
         .fold(f32::MAX, f32::min)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_upright_plug_loops_under_its_cable_gradually_as_the_next_node_comes_overhead() {
+        let bend = physics::MIN_BEND;
+        // a hanging cable leaving an upright plug, its next node up and off to the side by `dx`
+        let path = |dx: f32| path_from_nodes(&[Pos2::new(0.0, 0.0), Pos2::new(dx, -40.0), Pos2::new(dx + 20.0, -120.0)], [true, false], bend);
+        let far = |p: &[Pos2], q: &[Pos2]| p.iter().map(|a| q.iter().map(|b| a.distance(*b)).fold(f32::MAX, f32::min)).fold(0.0, f32::max);
+        // nothing jumps as the node passes the old cut-off at one bend aside (the
+        // physics puts it a little either side of that at different zooms)
+        for dx in [bend, 2.0 * bend] {
+            let (a, b) = (path(dx - 0.05), path(dx + 0.05));
+            let d = far(&a, &b).max(far(&b, &a));
+            assert!(d < 0.5, "{d:.1} px jump at {dx} aside");
+        }
+        // overhead it still loops round underneath; well aside it doesn't
+        let lowest = |p: Vec<Pos2>| p.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(lowest(path(5.0)) > 10.0);
+        assert!(lowest(path(3.0 * bend)) < lowest(path(5.0)));
+    }
 }

@@ -17,7 +17,7 @@ pub type JackAddr = (u64, u8);
 pub type CableKey = (JackAddr, JackAddr);
 
 /// Slot counts a clip can have.
-pub const CLIP_SLOT_CHOICES: [u8; 5] = [1, 2, 4, 12, 20];
+pub const CLIP_SLOT_CHOICES: [u8; 6] = [1, 2, 4, 6, 12, 20];
 // clip geometry in base px: slot pitch, end padding, bar thickness, slot width
 pub const SLOT_PITCH: f32 = 12.0;
 pub const CLIP_PAD: f32 = 6.0;
@@ -169,6 +169,114 @@ pub struct Clip {
     pub vertical: bool,
     #[serde(default)]
     pub held: Vec<Held>,
+    /// Not a clip but a module's gutter, a tray that clips sit in: the module's uid.
+    /// It follows the module and can't be moved, copied or deleted on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<u64>,
+    /// Which of its module's gutters (see `GutterDef`), from the top.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gutter: u8,
+    /// A gutter's line (`GutterDef::y`) when saved: if its module's gutters change,
+    /// it finds its own again by this, not by number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<i32>,
+    /// A gutter is open (shown, with its clips). Closed, its clips keep their
+    /// cables for when it opens again.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub open: bool,
+    /// A clip sitting in a module's gutter: it goes where the gutter goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<Mount>,
+    /// This frame: not drawn or routed through (a closed gutter and its clips, or
+    /// ones whose module is gone).
+    #[serde(skip)]
+    pub hidden: bool,
+    /// This frame: offset (base px) of a gutter or its clip while the module is dragged.
+    #[serde(skip)]
+    pub shift: [f32; 2],
+    /// A gutter's width: its module's (base px).
+    #[serde(skip)]
+    pub run: f32,
+}
+
+/// Where a clip sits in a gutter.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Mount {
+    /// The module's uid.
+    pub owner: u64,
+    /// Which of its gutters.
+    pub gutter: u8,
+    /// The clip's left edge from the module's (base px).
+    pub x: i32,
+    /// That gutter's line when saved (see `Clip::line`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<i32>,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Self { pos: [0, 0], slots: 1, vertical: false, held: Vec::new(), owner: None, gutter: 0, line: None, open: true, mount: None, hidden: false, shift: [0.0; 2], run: 0.0 }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+/// Slots of the clips a module's gutter takes, unless its module.toml says otherwise.
+pub const GUTTER_SLOTS: u8 = 2;
+// the tray stops short of the faceplate's corner screws, and so do its clips
+const TRAY_SIDE: f32 = 16.0;
+// tray rim around the clips, base px
+const TRAY_RIM: f32 = 1.0;
+
+/// A gutter a module type has (module.toml `[[gutters]]`): where it opens and the
+/// clips it takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GutterDef {
+    /// Line on the module as drawn without gutters (base px from its top). Opened,
+    /// the gutter's strip goes in there and everything below moves down.
+    pub y: f32,
+    /// Slots of the clips that sit in it (one of `CLIP_SLOT_CHOICES`).
+    pub slots: u8,
+    /// Shown when choosing which gutters are open.
+    pub name: String,
+}
+
+impl GutterDef {
+    /// The one gutter of a module that doesn't list any: along its foot.
+    pub fn foot(height: i32) -> Self {
+        Self { y: height as f32, slots: GUTTER_SLOTS, name: "Along the foot".into() }
+    }
+}
+
+// depth of a tray for clips of `slots` slots, lying across it
+fn tray_t(slots: u8) -> f32 {
+    CLIP_PAD * 2.0 + slots.max(1) as f32 * SLOT_PITCH + TRAY_RIM * 2.0
+}
+
+/// Height a gutter for clips of `slots` slots adds to its module when open (base px, whole grid steps).
+pub fn gutter_h(slots: u8) -> i32 {
+    ((tray_t(slots) + 6.0) / GRID as f32).ceil() as i32 * GRID
+}
+
+/// A module as its gutters need it: where it is and which gutters its type has.
+#[derive(Clone, Copy)]
+pub struct GutterHost<'a> {
+    pub uid: u64,
+    pub pos: [i32; 2],
+    pub size: [i32; 2],
+    /// This frame's drag offset, base px.
+    pub shift: [f32; 2],
+    pub defs: &'a [GutterDef],
 }
 
 /// A copied decor object (Ctrl+C), as it was.
@@ -212,10 +320,11 @@ pub enum DecorItem {
 }
 
 /// The catalog's decor items (in order).
-pub const CATALOG_ITEMS: [DecorItem; 7] = [
+pub const CATALOG_ITEMS: [DecorItem; 8] = [
     DecorItem::Clip(1),
     DecorItem::Clip(2),
     DecorItem::Clip(4),
+    DecorItem::Clip(6),
     DecorItem::Clip(12),
     DecorItem::Clip(20),
     DecorItem::Area,
@@ -243,7 +352,7 @@ impl DecorItem {
     pub fn size(&self, vertical: bool) -> [i32; 2] {
         match *self {
             DecorItem::Clip(n) => {
-                let [w, h] = Clip { pos: [0, 0], slots: n, vertical, held: Vec::new() }.size();
+                let [w, h] = Clip { pos: [0, 0], slots: n, vertical, held: Vec::new(), ..Default::default() }.size();
                 [w.round() as i32, h.round() as i32]
             }
             DecorItem::Area => [2 * (MODULE_W + GRID) + GRID, MODULE_H + 2 * GRID],
@@ -271,6 +380,8 @@ pub enum DecorDrag {
     /// Areas carry the modules and decor inside them.
     Move {
         what: DecorRef,
+        /// The clip moved, as it was (to put back if it can't land).
+        was: Option<Clip>,
         grab: [f32; 2],
         orig: [i32; 2],
         carried: Vec<(ModuleId, [i32; 2])>,
@@ -358,7 +469,7 @@ impl Default for DecorUi {
 
 impl DecorUi {
     /// Load from the service's JSON; empty if missing or bad.
-    pub fn load(&mut self, json: &str, modules: &[([i32; 2], [i32; 2])]) {
+    pub fn load(&mut self, json: &str, modules: &[GutterHost]) {
         self.model = if json.trim().is_empty() {
             Decor::default()
         } else {
@@ -367,12 +478,35 @@ impl DecorUi {
                 Decor::default()
             })
         };
+        self.refind_gutters(modules);
+        // gutters of modules that are gone go too, and ones their module doesn't
+        // have, and the clips in them
+        let has = |uid: u64, g: u8| modules.iter().any(|m| m.uid == uid && (g as usize) < m.defs.len());
+        let mut seen = Vec::new();
+        self.model.clips.retain(|c| match (c.owner, c.mount) {
+            (Some(uid), _) => {
+                has(uid, c.gutter) && !seen.contains(&(uid, c.gutter)) && {
+                    seen.push((uid, c.gutter));
+                    true
+                }
+            }
+            (None, Some(m)) => has(m.owner, m.gutter),
+            (None, None) => true,
+        });
+        // a gutter holds clips, not cables (cables laid in one before clips did fall out)
+        for c in self.model.clips.iter_mut().filter(|c| c.is_gutter()) {
+            c.held.clear();
+        }
+        // modules with their open gutters
+        let boxes: Vec<([i32; 2], [i32; 2])> =
+            modules.iter().map(|m| (m.pos, [m.size[0], m.size[1] + self.open_extra(m.uid, m.defs)])).collect();
+        self.sync_gutters(modules.iter().copied());
         // only sizes there's art for, and never onto a module
-        for c in &mut self.model.clips {
+        for c in self.model.clips.iter_mut().filter(|c| !c.is_gutter()) {
             let mut fit = c.clone();
             fit.refit(clip_slots(c.slots));
             let r = fit.rect();
-            if !modules.iter().any(|(q, qs)| overlaps_sized(*q, *qs, [r[0], r[1]], [r[2], r[3]])) {
+            if !boxes.iter().any(|(q, qs)| overlaps_sized(*q, *qs, [r[0], r[1]], [r[2], r[3]])) {
                 *c = fit;
             }
         }
@@ -385,6 +519,147 @@ impl DecorUi {
         self.changed = false;
         self.lifted.clear();
         self.lift_routes.clear();
+    }
+
+    /// Gutters, and clips in them, saved with a line their module's gutter of that
+    /// number no longer has: renumbered to the gutter on that line, if there is one.
+    /// (A module.toml's gutters can be added, split or reordered between versions.)
+    fn refind_gutters(&mut self, modules: &[GutterHost]) {
+        let at = |uid: u64, g: u8, line: Option<i32>| -> u8 {
+            let Some((line, m)) = line.zip(modules.iter().find(|m| m.uid == uid)) else { return g };
+            let on = |d: &GutterDef| d.y.round() as i32 == line;
+            if m.defs.get(g as usize).is_some_and(on) {
+                return g;
+            }
+            m.defs.iter().position(on).map_or(g, |k| k as u8)
+        };
+        for c in self.model.clips.iter_mut() {
+            if let Some(uid) = c.owner {
+                c.gutter = at(uid, c.gutter, c.line);
+            }
+            if let Some(m) = c.mount.as_mut() {
+                m.gutter = at(m.owner, m.gutter, m.line);
+            }
+        }
+    }
+
+    /// Index of module `uid`'s gutter number `g`, open or closed.
+    pub fn gutter_of(&self, uid: u64, g: usize) -> Option<usize> {
+        self.model.clips.iter().position(|c| c.owner == Some(uid) && c.gutter as usize == g)
+    }
+
+    /// Is module `uid`'s gutter number `g` open?
+    pub fn gutter_open(&self, uid: u64, g: usize) -> bool {
+        self.gutter_of(uid, g).is_some_and(|i| self.model.clips[i].open)
+    }
+
+    /// Height module `uid` grows by with its open gutters (of `defs`).
+    pub fn open_extra(&self, uid: u64, defs: &[GutterDef]) -> i32 {
+        defs.iter().enumerate().filter(|(g, _)| self.gutter_open(uid, *g)).map(|(_, d)| gutter_h(d.slots)).sum()
+    }
+
+    /// Where module `uid`'s open gutters go in: (line on the module as drawn without
+    /// gutters, height added there), top down. Things on or below a line move down.
+    pub fn gutter_shifts(&self, uid: u64, defs: &[GutterDef]) -> Vec<(f32, f32)> {
+        let mut v: Vec<(f32, f32)> =
+            defs.iter().enumerate().filter(|(g, _)| self.gutter_open(uid, *g)).map(|(_, d)| (d.y, gutter_h(d.slots) as f32)).collect();
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        v
+    }
+
+    /// Open or close module `uid`'s gutter number `g`. Closing keeps its clips and their cables.
+    /// It's put in place by the next `sync_gutters`.
+    pub fn set_gutter_open(&mut self, uid: u64, g: usize, open: bool) {
+        match self.gutter_of(uid, g) {
+            Some(i) if self.model.clips[i].open == open => return,
+            Some(i) => {
+                let c = &mut self.model.clips[i];
+                c.open = open;
+                c.hidden = !open;
+            }
+            // a gutter only gets stored once it has been opened
+            None if !open => return,
+            None => self.model.clips.push(Clip { owner: Some(uid), gutter: g as u8, slots: 0, ..Default::default() }),
+        }
+        let ours = |c: &Clip| c.owner == Some(uid) || c.mount.is_some_and(|m| m.owner == uid);
+        if self.slot_target.is_some_and(|(ci, _)| self.model.clips.get(ci).is_some_and(ours)) {
+            self.slot_target = None;
+        }
+        self.changed = true;
+    }
+
+    /// Put every gutter in its module this frame, and the clips in them. Gutters whose
+    /// module isn't listed, or that it doesn't have, are hidden with their clips.
+    pub fn sync_gutters<'a>(&mut self, modules: impl IntoIterator<Item = GutterHost<'a>>) {
+        let modules: HashMap<u64, GutterHost> = modules.into_iter().map(|m| (m.uid, m)).collect();
+        let shifts: HashMap<u64, Vec<(f32, f32)>> = modules.values().map(|m| (m.uid, self.gutter_shifts(m.uid, m.defs))).collect();
+        for c in self.model.clips.iter_mut() {
+            let Some(uid) = c.owner else { continue };
+            match modules.get(&uid).and_then(|m| Some((m, m.defs.get(c.gutter as usize)?))) {
+                Some((m, d)) => {
+                    // its line moves down by the open gutters above it
+                    let above: f32 = shifts[&uid].iter().filter(|(y, _)| *y < d.y).map(|(_, h)| h).sum();
+                    c.fit_gutter(m.pos[0], m.size[0], m.pos[1] + (d.y + above).round() as i32, d.slots);
+                    c.line = Some(d.y.round() as i32);
+                    c.shift = m.shift;
+                    c.hidden = !c.open;
+                }
+                None => c.hidden = true,
+            }
+        }
+        // then their clips
+        let trays: HashMap<(u64, u8), Clip> =
+            self.model.clips.iter().filter(|c| c.is_gutter()).map(|c| ((c.owner.unwrap_or(0), c.gutter), c.clone())).collect();
+        for c in self.model.clips.iter_mut() {
+            let Some(m) = c.mount.as_mut() else { continue };
+            match trays.get(&(m.owner, m.gutter)) {
+                Some(t) => {
+                    m.line = t.line;
+                    let x = m.x;
+                    c.seat(t, x);
+                    c.hidden = t.hidden;
+                }
+                None => c.hidden = true,
+            }
+        }
+    }
+
+    /// The open gutter (clip index) whose tray `p` (canvas base px) is over, if any.
+    pub fn gutter_at(&self, p: [f32; 2]) -> Option<usize> {
+        self.model.clips.iter().position(|c| {
+            let [w, h] = c.size();
+            let (x, y) = (c.pos[0] as f32 + c.shift[0], c.pos[1] as f32 + c.shift[1]);
+            c.is_gutter() && !c.hidden && p[0] >= x && p[0] < x + w && p[1] >= y - 4.0 && p[1] < y + h + 4.0
+        })
+    }
+
+    /// Put clip `i` in gutter `g` (a clip index), its left edge near `x` (canvas base
+    /// px), or take it out of any gutter with `None` (it stays where it is).
+    pub fn mount_clip(&mut self, i: usize, g: Option<usize>, x: f32) {
+        let tray = g.and_then(|g| self.model.clips.get(g)).filter(|t| t.is_gutter()).cloned();
+        let Some(c) = self.model.clips.get_mut(i).filter(|c| !c.is_gutter()) else { return };
+        match tray {
+            Some(t) => {
+                let x = t.clip_x(x);
+                c.mount = Some(Mount { owner: t.owner.unwrap_or(0), gutter: t.gutter, x, line: t.line });
+                c.seat(&t, x);
+                c.hidden = false;
+            }
+            None => {
+                // where it was drawn, drag offset and all
+                c.pos = [c.pos[0] + c.shift[0].round() as i32, c.pos[1] + c.shift[1].round() as i32];
+                c.mount = None;
+                c.shift = [0.0; 2];
+            }
+        }
+    }
+
+    /// Does a clip in gutter `g` at `x` (both as in `Mount`) overlap another of its clips,
+    /// other than clip `skip`?
+    pub fn mount_taken(&self, owner: u64, g: u8, x: i32, skip: usize) -> bool {
+        self.model.clips.iter().enumerate().any(|(i, c)| {
+            i != skip && c.mount.is_some_and(|m| m.owner == owner && m.gutter == g && (m.x - x).abs() < CLIP_T.ceil() as i32)
+        })
     }
 
     /// This frame's route of the lifted cable anchored at `anchor`.
@@ -420,6 +695,15 @@ impl DecorUi {
     }
 
     pub fn to_json(&self) -> String {
+        // a gutter's place, and its clips', comes from its module: moving the module
+        // doesn't change the decor
+        if self.model.clips.iter().any(|c| c.is_gutter() || c.mount.is_some()) {
+            let mut m = self.model.clone();
+            for c in m.clips.iter_mut().filter(|c| c.is_gutter() || c.mount.is_some()) {
+                c.pos = [0, 0];
+            }
+            return serde_json::to_string(&m).unwrap_or_default();
+        }
         serde_json::to_string(&self.model).unwrap_or_default()
     }
 
@@ -484,8 +768,11 @@ impl DecorUi {
             .into_iter()
             .filter_map(|r| match r {
                 DecorRef::Area(i) => m.areas.get(i).cloned().map(DecorCopy::Area),
-                DecorRef::Clip(i) => m.clips.get(i).cloned().map(|mut c| {
+                DecorRef::Clip(i) => m.clips.get(i).filter(|c| !c.is_gutter()).cloned().map(|mut c| {
+                    // a copy of a clip in a gutter comes loose
                     c.held.clear();
+                    c.mount = None;
+                    c.shift = [0.0; 2];
                     DecorCopy::Clip(c)
                 }),
                 DecorRef::Note(i) => m.notes.get(i).cloned().map(DecorCopy::Note),
@@ -542,10 +829,15 @@ impl DecorUi {
         self.changed = true;
     }
 
+    /// Indices of the clips placed on the canvas (not gutters or clips in them).
+    pub fn free_clips(&self) -> impl Iterator<Item = usize> + '_ {
+        self.model.clips.iter().enumerate().filter(|(_, c)| !c.is_gutter() && c.mount.is_none()).map(|(i, _)| i)
+    }
+
     pub fn all_refs(&self) -> Vec<DecorRef> {
         (0..self.model.areas.len())
             .map(DecorRef::Area)
-            .chain((0..self.model.clips.len()).map(DecorRef::Clip))
+            .chain(self.free_clips().map(DecorRef::Clip))
             .chain((0..self.model.notes.len()).map(DecorRef::Note))
             .collect()
     }
@@ -598,7 +890,7 @@ impl DecorUi {
         let within = |o: [i32; 4]| o[0] >= r[0] && o[1] >= r[1] && o[0] + o[2] <= r[0] + r[2] && o[1] + o[3] <= r[1] + r[3];
         let refs = (0..self.model.areas.len())
             .map(DecorRef::Area)
-            .chain((0..self.model.clips.len()).map(DecorRef::Clip))
+            .chain(self.free_clips().map(DecorRef::Clip))
             .chain((0..self.model.notes.len()).map(DecorRef::Note));
         refs.filter(|w| *w != what).filter_map(|w| {
             let o = self.rect_of(w)?;
@@ -608,9 +900,10 @@ impl DecorUi {
         .collect()
     }
 
-    /// Every clip as (pos, size), to keep modules off them.
+    /// Every clip placed on the canvas as (pos, size), to keep modules off them.
+    /// Gutters and their clips aren't included: they count as part of their module.
     pub fn clip_boxes(&self) -> Vec<([i32; 2], [i32; 2])> {
-        (0..self.model.clips.len()).filter_map(|i| self.rect_of(DecorRef::Clip(i))).map(|r| ([r[0], r[1]], [r[2], r[3]])).collect()
+        self.free_clips().filter_map(|i| self.rect_of(DecorRef::Clip(i))).map(|r| ([r[0], r[1]], [r[2], r[3]])).collect()
     }
 
     /// Canvas rect [x, y, w, h] of an object.
@@ -627,21 +920,78 @@ impl DecorUi {
 
 impl Clip {
     pub fn length(&self) -> f32 {
+        if self.is_gutter() {
+            return self.run;
+        }
         CLIP_PAD * 2.0 + self.slots as f32 * SLOT_PITCH
     }
 
     /// [w, h] in base px.
     pub fn size(&self) -> [f32; 2] {
-        if self.vertical {
+        if self.is_gutter() {
+            [self.run, tray_t(self.slots)]
+        } else if self.vertical {
             [CLIP_T, self.length()]
         } else {
             [self.length(), CLIP_T]
         }
     }
 
+    /// A module's gutter, as opposed to a clip.
+    pub fn is_gutter(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    /// Put a gutter in its strip: the module's `x` and `width`, the strip's top `y`.
+    pub fn fit_gutter(&mut self, x: i32, width: i32, y: i32, slots: u8) {
+        self.slots = slots.max(1);
+        self.held.clear();
+        self.vertical = false;
+        self.run = width as f32;
+        // the tray in the middle of the strip
+        let n = self.slots;
+        let drop = ((gutter_h(n) as f32 - tray_t(n)) * 0.5).floor() as i32;
+        self.pos = [x, y + drop];
+    }
+
+    /// Where a clip's left edge can go in gutter `self`, nearest `x` (canvas base px):
+    /// as in `Mount`, from the module's left.
+    pub fn clip_x(&self, x: f32) -> i32 {
+        let lo = TRAY_SIDE + TRAY_RIM;
+        let hi = (self.run - TRAY_SIDE - TRAY_RIM - CLIP_T).max(lo);
+        (x - self.pos[0] as f32).round().clamp(lo, hi) as i32
+    }
+
+    // sit in gutter `t` with its left edge `x` in from the module's: across the tray,
+    // as many slots as it has, cables running along it
+    fn seat(&mut self, t: &Clip, x: i32) {
+        self.vertical = true;
+        if self.slots != t.slots {
+            self.refit(t.slots);
+        }
+        self.pos = [t.pos[0] + x, t.pos[1] + TRAY_RIM as i32];
+        self.shift = t.shift;
+    }
+
+    /// Half the width of a slot's groove (base px).
+    pub fn slot_half(&self) -> f32 {
+        SLOT_GAP * 0.5
+    }
+
+    /// Screen rect of the clip.
+    pub fn screen_rect(&self, origin: Pos2, scale: f32) -> Rect {
+        let [w, h] = self.size();
+        Rect::from_min_size(to_screen(self.local(0.0, 0.0), origin, scale), egui::vec2(w, h) * scale)
+    }
+
+    /// Screen px from `p` to slot `i`'s centre.
+    pub fn slot_dist(&self, i: u8, p: Pos2, origin: Pos2, scale: f32) -> f32 {
+        to_screen(self.slot_point(i), origin, scale).distance(p)
+    }
+
     // base px point `u` along the bar and `v` across it (0..CLIP_T)
     fn local(&self, u: f32, v: f32) -> [f32; 2] {
-        let (x, y) = (self.pos[0] as f32, self.pos[1] as f32);
+        let (x, y) = (self.pos[0] as f32 + self.shift[0], self.pos[1] as f32 + self.shift[1]);
         if self.vertical {
             [x + v, y + u]
         } else {
@@ -671,7 +1021,7 @@ impl Clip {
     }
 
     pub fn slot_free(&self, i: u8) -> bool {
-        i < self.slots && !self.held.iter().any(|h| h.slot == i)
+        !self.is_gutter() && i < self.slots && !self.held.iter().any(|h| h.slot == i)
     }
 
     /// Turn between horizontal and vertical around its centre.
@@ -713,8 +1063,8 @@ impl Clip {
     }
 }
 
-// the next of CLIP_SLOT_CHOICES up from `n`, the biggest past it
-fn clip_slots(n: u8) -> u8 {
+/// The next of CLIP_SLOT_CHOICES up from `n`, the biggest past it.
+pub fn clip_slots(n: u8) -> u8 {
     CLIP_SLOT_CHOICES.iter().copied().find(|c| *c >= n).unwrap_or(CLIP_SLOT_CHOICES[CLIP_SLOT_CHOICES.len() - 1])
 }
 
@@ -827,10 +1177,9 @@ pub fn hit(ui: &DecorUi, p: Pos2, origin: Pos2, scale: f32, over_module: bool) -
             return Some((DecorRef::Note(i), Part::Move));
         }
     }
-    for (i, c) in ui.model.clips.iter().enumerate().rev() {
-        let [w, h] = c.size();
-        let r = Rect::from_min_size(to_screen([c.pos[0] as f32, c.pos[1] as f32], origin, scale), egui::vec2(w, h) * scale);
-        if r.expand(2.0).contains(p) {
+    // gutters go with their module, they aren't picked up on their own; their clips are
+    for (i, c) in ui.model.clips.iter().enumerate().rev().filter(|(_, c)| !c.is_gutter() && !c.hidden) {
+        if c.screen_rect(origin, scale).expand(2.0).contains(p) {
             return Some((DecorRef::Clip(i), Part::Move));
         }
     }
@@ -1014,6 +1363,9 @@ pub fn draw_clip_teeth(p: &egui::Painter, c: &Clip, origin: Pos2, scale: f32) {
 
 // the body, or with `teeth` just the teeth
 fn draw_clip_art(p: &egui::Painter, c: &Clip, origin: Pos2, scale: f32, teeth: bool) {
+    if c.is_gutter() {
+        return draw_gutter_art(p, c, origin, scale, teeth);
+    }
     // odd sizes draw as the next size up
     let name = format!("clip/{}-slot{}", clip_slots(c.slots), if teeth { "-teeth" } else { "" });
     let at = to_screen(c.local(0.0, 0.0), origin, scale);
@@ -1022,11 +1374,33 @@ fn draw_clip_art(p: &egui::Painter, c: &Clip, origin: Pos2, scale: f32, teeth: b
     art::draw_rotated(p, &name, egui::Vec2::ZERO, at, scale, angle, flip, Color32::WHITE);
 }
 
+// a gutter is a tray its clips sit in, with a groove along it level with each of
+// their slots, so cables between clips run along a groove
+fn draw_gutter_art(p: &egui::Painter, c: &Clip, origin: Pos2, scale: f32, teeth: bool) {
+    if teeth {
+        return;
+    }
+    let rect = |u: f32, v: f32, w: f32, h: f32| Rect::from_two_pos(to_screen(c.local(u, v), origin, scale), to_screen(c.local(u + w, v + h), origin, scale));
+    let (l, t) = (c.run - 2.0 * TRAY_SIDE, tray_t(c.slots));
+    let x0 = TRAY_SIDE;
+    p.rect_filled(rect(x0, 0.0, l, t), 3.0 * scale, Color32::from_rgb(20, 20, 23));
+    p.rect_filled(rect(x0 + 0.8, 0.8, l - 1.6, t - 1.6), 3.0 * scale, Color32::from_rgb(58, 60, 65));
+    for i in 0..c.slots {
+        let v = TRAY_RIM + slot_u(i) - SLOT_GAP * 0.5;
+        p.rect_filled(rect(x0 + 1.5, v, l - 3.0, SLOT_GAP), 2.0 * scale, Color32::from_rgb(24, 24, 27));
+        p.rect_filled(rect(x0 + 1.5, v + 2.2, l - 3.0, SLOT_GAP - 4.4), 0.0, Color32::from_rgb(31, 31, 35));
+    }
+    p.rect_stroke(rect(x0 + 0.5, 0.5, l - 1.0, t - 1.0), 2.5 * scale, Stroke::new(scale, Color32::from_rgb(16, 16, 18)), egui::StrokeKind::Middle);
+}
+
 /// Clip parts drawn over the cables: drop highlight and selection.
 pub fn draw_clip(p: &egui::Painter, c: &Clip, origin: Pos2, scale: f32, selected: bool, highlight: Option<u8>) {
     let at = |u: f32, v: f32| to_screen(c.local(u, v), origin, scale);
     let rect = |u0: f32, v0: f32, u1: f32, v1: f32| Rect::from_two_pos(at(u0, v0), at(u1, v1));
     let hg = SLOT_GAP * 0.5;
+    if c.is_gutter() {
+        return;
+    }
     if let Some(i) = highlight.filter(|i| *i < c.slots) {
         let u = slot_u(i);
         art::draw9(p, "clip/slot-highlight", rect(u - hg, 0.0, u + hg, CLIP_T).expand(scale), scale, [3.0; 4], Color32::WHITE);
@@ -1046,7 +1420,7 @@ mod tests {
     fn json_round_trip() {
         let d = Decor {
             areas: vec![Area { rect: [0, 0, 64, 32], color: 2, label: "Mics".into() }],
-            clips: vec![Clip { pos: [16, 16], slots: 4, vertical: false, held: vec![Held { slot: 1, cable: ((7, 1), (9, 2)), seq: 1 }] }],
+            clips: vec![Clip { pos: [16, 16], slots: 4, vertical: false, held: vec![Held { slot: 1, cable: ((7, 1), (9, 2)), seq: 1 }], ..Default::default() }],
             loose: vec![Loose { key: ((7, 3), (9, 1)), anchor: (9, 1), picked_start: true, at: [40.0, 60.5], color: 2 }],
             notes: vec![Note { rect: [10, 20, 36, 36], text: "Mic\nchain".into(), text_size: 14.0, color: NOTE_COLORS[2], font: "Mono".into(), align: 1, valign: 2 }],
             cable_top: Vec::new(),
@@ -1074,6 +1448,237 @@ mod tests {
         assert_eq!(DecorItem::Note.size(false), [MODULE_W / 4, MODULE_W / 4]);
     }
 
+    fn foot() -> Vec<GutterDef> {
+        vec![GutterDef::foot(MODULE_H)]
+    }
+
+    fn host(uid: u64, pos: [i32; 2], defs: &[GutterDef]) -> GutterHost<'_> {
+        GutterHost { uid, pos, size: [MODULE_W, MODULE_H], shift: [0.0; 2], defs }
+    }
+
+    // a gutter of `defs[g]` on module `uid` at `pos`, as synced
+    fn placed(uid: u64, pos: [i32; 2], defs: &[GutterDef], g: usize) -> Clip {
+        let mut ui = DecorUi::default();
+        ui.set_gutter_open(uid, g, true);
+        ui.sync_gutters([host(uid, pos, defs)]);
+        ui.model.clips[0].clone()
+    }
+
+    // a 4-slot clip in module `uid`'s gutter 0, its left edge `x` in from the module's
+    fn mounted(ui: &mut DecorUi, uid: u64, x: f32) -> usize {
+        let g = ui.gutter_of(uid, 0).unwrap();
+        let left = ui.model.clips[g].pos[0] as f32;
+        ui.model.clips.push(Clip { pos: [999, 999], slots: 4, ..Default::default() });
+        let i = ui.model.clips.len() - 1;
+        ui.mount_clip(i, Some(g), left + x);
+        i
+    }
+
+    #[test]
+    fn a_gutter_is_a_tray_its_clips_sit_across() {
+        let g = placed(7, [32, 64], &foot(), 0);
+        assert_eq!(g.slots, GUTTER_SLOTS);
+        let r = g.rect();
+        // under the module, inside the strip it grows by, as wide as the module
+        assert_eq!([r[0], r[2]], [32, MODULE_W]);
+        assert!(r[1] >= 64 + MODULE_H && r[1] + r[3] <= 64 + MODULE_H + gutter_h(GUTTER_SLOTS));
+        assert_eq!(gutter_h(GUTTER_SLOTS), 3 * GRID);
+        // it holds no cables itself
+        assert!(!g.slot_free(0));
+        // a clip dropped in it lies across it, takes its slot count and stays inside it
+        let mut ui = DecorUi::default();
+        ui.set_gutter_open(7, 0, true);
+        ui.sync_gutters([host(7, [32, 64], &foot())]);
+        let i = mounted(&mut ui, 7, 60.0);
+        let c = &ui.model.clips[i];
+        assert!(c.vertical && c.slots == GUTTER_SLOTS && c.mount == Some(Mount { owner: 7, gutter: 0, x: 60, line: Some(256) }));
+        assert_eq!(c.pass_dir(), egui::vec2(1.0, 0.0));
+        let cr = c.rect();
+        assert!(cr[1] >= r[1] && cr[1] + cr[3] <= r[1] + r[3], "{cr:?} not in {r:?}");
+        // it can't go past the ends of the tray
+        let far = mounted(&mut ui, 7, 500.0);
+        let fr = ui.model.clips[far].rect();
+        assert!(fr[0] + fr[2] <= 32 + MODULE_W - TRAY_SIDE as i32);
+        // two clips on one gutter, and on a gutter alongside, line their slots up
+        ui.set_gutter_open(8, 0, true);
+        ui.sync_gutters([host(7, [32, 64], &foot()), host(8, [32 + MODULE_W + GRID, 64], &foot())]);
+        let next = mounted(&mut ui, 8, 20.0);
+        for s in 0..GUTTER_SLOTS {
+            assert_eq!(ui.model.clips[i].slot_point(s)[1], ui.model.clips[far].slot_point(s)[1]);
+            assert_eq!(ui.model.clips[i].slot_point(s)[1], ui.model.clips[next].slot_point(s)[1]);
+        }
+        // one clip can't sit on another
+        assert!(ui.mount_taken(7, 0, 64, usize::MAX) && !ui.mount_taken(7, 0, 90, usize::MAX));
+    }
+
+    #[test]
+    fn clips_in_a_gutter_go_with_it_and_come_out_free() {
+        let mut ui = DecorUi::default();
+        ui.set_gutter_open(5, 0, true);
+        let defs = foot();
+        ui.sync_gutters([host(5, [0, 0], &defs)]);
+        let i = mounted(&mut ui, 5, 40.0);
+        ui.model.clips[i].held.push(Held { slot: 1, cable: ((5, 3), (6, 1)), seq: 1 });
+        // the module moves (and is dragged): the clip goes along
+        ui.sync_gutters([GutterHost { shift: [1.5, 0.0], ..host(5, [160, 320], &defs) }]);
+        let g = &ui.model.clips[ui.gutter_of(5, 0).unwrap()];
+        let c = &ui.model.clips[i];
+        assert_eq!(c.pos[0], g.pos[0] + 40);
+        assert_eq!(c.shift, [1.5, 0.0]);
+        // not boxed, carried or box-selected like a clip on the canvas, but picked up by itself
+        assert_eq!(ui.all_refs(), vec![]);
+        assert!(ui.clip_boxes().is_empty());
+        let p = to_screen([c.pos[0] as f32 + 1.5 + 4.0, c.pos[1] as f32 + 8.0], Pos2::ZERO, 1.0);
+        assert_eq!(hit(&ui, p, Pos2::ZERO, 1.0, true), Some((DecorRef::Clip(i), Part::Move)));
+        // closed, it's hidden with its cable; open again, back
+        ui.set_gutter_open(5, 0, false);
+        ui.sync_gutters([host(5, [160, 320], &defs)]);
+        assert!(ui.model.clips[i].hidden && ui.is_clipped(((5, 3), (6, 1))));
+        ui.set_gutter_open(5, 0, true);
+        ui.sync_gutters([host(5, [160, 320], &defs)]);
+        assert!(!ui.model.clips[i].hidden);
+        // a copy comes loose and empty
+        ui.sel = Some(DecorRef::Clip(i));
+        match ui.copy_selection().as_slice() {
+            [DecorCopy::Clip(c)] => assert!(c.mount.is_none() && c.held.is_empty()),
+            other => panic!("{other:?}"),
+        }
+        // taken out, it stays where it was, keeps its cable, and is a clip on the canvas again
+        let at = ui.model.clips[i].pos;
+        ui.mount_clip(i, None, 0.0);
+        let c = &ui.model.clips[i];
+        assert!(c.mount.is_none() && c.held.len() == 1 && c.pos == at);
+        assert_eq!(ui.all_refs(), vec![DecorRef::Clip(i)]);
+    }
+
+    #[test]
+    fn gutters_inside_a_module_open_at_their_line_and_push_the_rest_down() {
+        let defs = vec![
+            GutterDef { y: 32.0, slots: 4, name: "top".into() },
+            GutterDef { y: 101.0, slots: 2, name: "mid".into() },
+        ];
+        let mut ui = DecorUi::default();
+        ui.set_gutter_open(1, 1, true);
+        ui.sync_gutters([host(1, [0, 0], &defs)]);
+        // only the open one: in at its own line
+        assert_eq!(ui.gutter_shifts(1, &defs), vec![(101.0, gutter_h(2) as f32)]);
+        let mid = ui.model.clips[0].rect();
+        assert!(mid[1] >= 101 && mid[1] + mid[3] <= 101 + gutter_h(2));
+        assert_eq!(ui.model.clips[0].slots, 2);
+        // opening the one above moves it down by that one's height
+        ui.set_gutter_open(1, 0, true);
+        ui.sync_gutters([host(1, [0, 0], &defs)]);
+        let i = ui.gutter_of(1, 1).unwrap();
+        assert_eq!(ui.model.clips[i].rect()[1], mid[1] + gutter_h(4));
+        assert_eq!(ui.open_extra(1, &defs), gutter_h(4) + gutter_h(2));
+        let top = ui.model.clips[ui.gutter_of(1, 0).unwrap()].rect();
+        assert!(top[1] >= 32 && top[1] + top[3] <= 32 + gutter_h(4));
+        assert_eq!(ui.model.clips[ui.gutter_of(1, 0).unwrap()].slots, 4);
+    }
+
+    #[test]
+    fn clips_save_as_before_and_closed_gutters_remember_it() {
+        let free = Clip { pos: [16, 16], slots: 4, ..Default::default() };
+        let json = serde_json::to_string(&free).unwrap();
+        assert!(["owner", "open", "hidden", "gutter", "mount"].iter().all(|k| !json.contains(k)), "{json}");
+        let mut g = placed(9, [0, 0], &foot(), 0);
+        g.open = false;
+        g.hidden = true;
+        g.gutter = 2;
+        let back: Clip = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        assert_eq!((back.owner, back.gutter, back.open, back.slots, back.pos), (Some(9), 2, false, g.slots, g.pos));
+        let c = Clip { mount: Some(Mount { owner: 9, gutter: 1, x: 40, line: None }), ..free };
+        let back: Clip = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back.mount, c.mount);
+    }
+
+    #[test]
+    fn gutters_follow_their_module_and_are_not_free_decor() {
+        let mut ui = DecorUi::default();
+        ui.model.clips.push(Clip { pos: [400, 0], slots: 4, ..Default::default() });
+        ui.set_gutter_open(5, 0, true);
+        let defs = foot();
+        ui.sync_gutters([GutterHost { shift: [1.5, 0.0], ..host(5, [160, 320], &defs) }]);
+        let g = &ui.model.clips[1];
+        assert_eq!(g.pos, placed(5, [160, 320], &defs, 0).pos);
+        assert_eq!(g.shift, [1.5, 0.0]);
+        // not moved, copied, boxed or selected like a placed clip
+        assert_eq!(ui.all_refs(), vec![DecorRef::Clip(0)]);
+        assert_eq!(ui.clip_boxes().len(), 1);
+        let gp = to_screen([g.pos[0] as f32 + 4.0, g.pos[1] as f32 + 4.0], Pos2::ZERO, 1.0);
+        assert_eq!(hit(&ui, gp, Pos2::ZERO, 1.0, false), None);
+        ui.sel = Some(DecorRef::Clip(1));
+        assert!(ui.copy_selection().is_empty());
+        // its tray is found under the pointer, unless closed
+        assert_eq!(ui.gutter_at([160.0 + 50.0, g.pos[1] as f32 + 5.0]), Some(1));
+        assert_eq!(ui.gutter_at([160.0 + 50.0, g.pos[1] as f32 - 20.0]), None);
+        // its module gone: hidden
+        ui.sync_gutters([]);
+        assert!(ui.model.clips[1].hidden);
+        assert_eq!(ui.gutter_at([160.0 + 50.0, 330.0]), None);
+    }
+
+    #[test]
+    fn moving_a_module_does_not_change_the_saved_decor() {
+        let mut ui = DecorUi::default();
+        ui.set_gutter_open(5, 0, true);
+        ui.sync_gutters([host(5, [0, 0], &foot())]);
+        mounted(&mut ui, 5, 40.0);
+        let before = ui.to_json();
+        ui.sync_gutters([host(5, [320, 160], &foot())]);
+        assert_eq!(ui.to_json(), before);
+    }
+
+    #[test]
+    fn gutters_and_their_clips_find_their_line_again_when_a_module_gains_gutters() {
+        let def = |y: f32, slots| GutterDef { y, slots, name: String::new() };
+        // saved with gutters on lines 195 and 256 (the foot)
+        let before = [def(195.0, 6), def(256.0, 2)];
+        let mut ui = DecorUi::default();
+        ui.set_gutter_open(4, 0, true);
+        ui.set_gutter_open(4, 1, true);
+        ui.sync_gutters([host(4, [0, 0], &before)]);
+        let clip = |g: u8| Clip { slots: 2, mount: Some(Mount { owner: 4, gutter: g, x: 20, line: None }), ..Default::default() };
+        ui.model.clips.extend([clip(0), clip(1)]);
+        ui.sync_gutters([host(4, [0, 0], &before)]);
+        let json = ui.to_json();
+        // now a new gutter on line 160 comes first: both move down a number
+        let after = [def(160.0, 4), def(195.0, 2), def(256.0, 2)];
+        ui.load(&json, &[host(4, [0, 0], &after)]);
+        let g = |c: &Clip| (c.owner.map(|_| c.gutter), c.mount.map(|m| m.gutter), c.line.or(c.mount.and_then(|m| m.line)));
+        assert_eq!(ui.model.clips.iter().map(g).collect::<Vec<_>>(), vec![(Some(1), None, Some(195)), (Some(2), None, Some(256)), (None, Some(1), Some(195)), (None, Some(2), Some(256))]);
+        assert!(!ui.gutter_open(4, 0) && ui.gutter_open(4, 1) && ui.gutter_open(4, 2));
+        // saved before lines were: kept by number
+        let old = json.replace(r#","line":195"#, "").replace(r#","line":256"#, "");
+        assert!(!old.contains("line"));
+        ui.load(&old, &[host(4, [0, 0], &after)]);
+        assert!(ui.gutter_open(4, 0) && ui.gutter_open(4, 1) && !ui.gutter_open(4, 2));
+        // a line that's gone: kept by number too
+        ui.load(&json, &[host(4, [0, 0], &[def(150.0, 2), def(256.0, 2)])]);
+        assert!(ui.gutter_open(4, 0) && ui.gutter_open(4, 1));
+    }
+
+    #[test]
+    fn loading_drops_gutters_of_missing_modules_and_their_clips() {
+        let mut ui = DecorUi::default();
+        let g = |uid, gutter| Clip { owner: Some(uid), gutter, slots: 3, ..Default::default() };
+        let m = |uid, gutter| Clip { slots: 2, mount: Some(Mount { owner: uid, gutter, x: 20, line: None }), ..Default::default() };
+        // module 2 is gone, module 1 has only one gutter, and the duplicate goes
+        let mut old = g(1, 0);
+        // cables laid in a gutter before it held clips
+        old.held.push(Held { slot: 0, cable: ((1, 1), (3, 1)), seq: 1 });
+        ui.model.clips = vec![old, g(2, 0), g(1, 0), g(1, 1), Clip { pos: [400, 0], slots: 4, ..Default::default() }, m(1, 0), m(2, 0), m(1, 1)];
+        let json = ui.to_json();
+        let defs = foot();
+        ui.load(&json, &[host(1, [0, 320], &defs)]);
+        let kept: Vec<(Option<u64>, Option<Mount>)> = ui.model.clips.iter().map(|c| (c.owner, c.mount)).collect();
+        assert_eq!(kept, vec![(Some(1), None), (None, None), (None, Some(Mount { owner: 1, gutter: 0, x: 20, line: Some(256) }))]);
+        assert!(ui.model.clips[0].held.is_empty());
+        // and put in its module as loaded, its clip in it
+        assert_eq!(ui.model.clips[0].pos, placed(1, [0, 320], &defs, 0).pos);
+        assert_eq!(ui.model.clips[2].pos[0], 20);
+    }
+
     #[test]
     fn note_resize_is_free_with_a_minimum() {
         let r = resize_rect_free([0, 0, 36, 36], [false, true, false, true], [53.4, 3.0], NOTE_MIN);
@@ -1082,27 +1687,27 @@ mod tests {
 
     #[test]
     fn shrinking_slots_drops_cables() {
-        let mut c = Clip { pos: [0, 0], slots: 4, vertical: false, held: vec![Held { slot: 3, cable: ((1, 1), (2, 1)), seq: 0 }] };
+        let mut c = Clip { pos: [0, 0], slots: 4, vertical: false, held: vec![Held { slot: 3, cable: ((1, 1), (2, 1)), seq: 0 }], ..Default::default() };
         c.set_slots(2);
         assert!(c.held.is_empty());
     }
 
     #[test]
     fn odd_clip_sizes_load_as_the_next_choice_up() {
-        assert_eq!([1, 3, 5, 12, 13, 30].map(clip_slots), [1, 4, 12, 12, 20, 20]);
+        assert_eq!([1, 3, 5, 7, 12, 13, 30].map(clip_slots), [1, 4, 6, 12, 12, 20, 20]);
     }
 
     #[test]
     fn shrinking_a_clip_on_load_keeps_its_cables() {
         let held = |slot| Held { slot, cable: ((1, 1), (2, 1)), seq: 0 };
-        let mut c = Clip { pos: [0, 0], slots: 24, vertical: false, held: vec![held(0), held(22)] };
+        let mut c = Clip { pos: [0, 0], slots: 24, vertical: false, held: vec![held(0), held(22)], ..Default::default() };
         c.refit(20);
         assert_eq!(c.held.iter().map(|h| h.slot).collect::<Vec<_>>(), [0, 1]);
     }
 
     #[test]
     fn rotating_a_clip_keeps_its_centre() {
-        let mut c = Clip { pos: [100, 200], slots: 4, vertical: false, held: Vec::new() };
+        let mut c = Clip { pos: [100, 200], slots: 4, vertical: false, held: Vec::new(), ..Default::default() };
         let centre = |c: &Clip| {
             let [w, h] = c.size();
             [c.pos[0] as f32 + w / 2.0, c.pos[1] as f32 + h / 2.0]
@@ -1143,7 +1748,7 @@ mod tests {
     #[test]
     fn replugged_cable_keeps_its_stops_unplugged_loses_them() {
         let (old, new, other) = (((1, 1), (2, 1)), ((1, 1), (3, 1)), ((5, 1), (6, 1)));
-        let clip = |held: Vec<Held>| Clip { pos: [0, 0], slots: 4, vertical: false, held };
+        let clip = |held: Vec<Held>| Clip { pos: [0, 0], slots: 4, vertical: false, held, ..Default::default() };
         let mut ui = DecorUi::default();
         ui.model.clips = vec![
             clip(vec![Held { slot: 0, cable: old, seq: 1 }, Held { slot: 1, cable: other, seq: 1 }]),
@@ -1172,8 +1777,8 @@ mod tests {
         ui.model.areas.push(Area { rect: [0, 0, 400, 400], color: 0, label: String::new() });
         ui.model.areas.push(Area { rect: [16, 16, 64, 64], color: 0, label: String::new() }); // nested
         ui.model.areas.push(Area { rect: [380, 0, 64, 64], color: 0, label: String::new() }); // sticks out
-        ui.model.clips.push(Clip { pos: [100, 100], slots: 4, vertical: false, held: Vec::new() });
-        ui.model.clips.push(Clip { pos: [600, 100], slots: 4, vertical: false, held: Vec::new() });
+        ui.model.clips.push(Clip { pos: [100, 100], slots: 4, vertical: false, held: Vec::new(), ..Default::default() });
+        ui.model.clips.push(Clip { pos: [600, 100], slots: 4, vertical: false, held: Vec::new(), ..Default::default() });
         let inside: Vec<DecorRef> = ui.inside(DecorRef::Area(0)).into_iter().map(|x| x.0).collect();
         assert_eq!(inside, vec![DecorRef::Area(1), DecorRef::Clip(0)]);
         ui.set_pos(DecorRef::Clip(0), [116, 132]);

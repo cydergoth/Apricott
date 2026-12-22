@@ -93,16 +93,19 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
             // the dragged selection is drawn later, on top
             let group_dragging = matches!(state.drag_state, DragState::DraggingModule { .. });
             let ids: Vec<(ModuleId, [i32; 2], [i32; 2])> = state.modules.iter().map(|(id, m)| (id, m.pos, m.size)).collect();
-            let size_of = |state: &AppState, id: ModuleId| state.modules.get(id).map(|m| m.size).unwrap_or([MODULE_W, MODULE_H]);
+            // footprints: a module and its open gutter
+            let boxes: Vec<(ModuleId, [i32; 2], [i32; 2])> = state.modules.iter().map(|(id, m)| (id, state.module_box(m).0, state.module_box(m).1)).collect();
+            let size_of = |state: &AppState, id: ModuleId| state.modules.get(id).map(|m| state.module_box(m).1).unwrap_or([MODULE_W, MODULE_H]);
             for (module_id, pos, size) in &ids {
                 if group_dragging && state.selected.contains(module_id) {
                     continue;
                 }
                 let r = state.rack.module_rect(*pos, *size, origin);
-                if r.intersects(rect) {
+                // its open gutters may be on screen when the rest isn't
+                if with_gutter(state, *module_id, r).intersects(rect) {
                     module_widget::draw_module(ui, &painter, state, *module_id, r);
                     if state.selected.contains(module_id) {
-                        draw_selected(&painter, r);
+                        draw_selected(&painter, with_gutter(state, *module_id, r));
                     }
                 }
             }
@@ -116,10 +119,10 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
             let landing: Option<(Vec<(ModuleId, [i32; 2])>, bool, Option<([i32; 2], [i32; 2])>)> = cursor_pos.and_then(|pos| match &state.drag_state {
                 DragState::DraggingModule { module_id, grab, .. } => {
                     let primary = state.modules.get(*module_id)?.pos;
-                    let psize = state.modules.get(*module_id)?.size;
+                    let psize = size_of(state, *module_id);
                     let raw = state.rack.to_canvas(pos - *grab * state.rack.scale, origin);
                     let others: Vec<([i32; 2], [i32; 2])> =
-                        ids.iter().filter(|(id, _, _)| !state.selected.contains(id)).map(|(_, p, sz)| (*p, *sz)).collect();
+                        boxes.iter().filter(|(id, _, _)| !state.selected.contains(id)).map(|(_, p, sz)| (*p, *sz)).collect();
                     let (target, g, t) = align(raw, psize, &others);
                     guides = g;
                     aligned_to = t;
@@ -140,7 +143,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
                 DragState::DraggingFromCatalog { module_type, .. } => {
                     let sz = module_type.size;
                     let raw = state.rack.to_canvas(pos - state.rack.size_px(sz) / 2.0, origin);
-                    let others: Vec<([i32; 2], [i32; 2])> = ids.iter().map(|(_, p, osz)| (*p, *osz)).collect();
+                    let others: Vec<([i32; 2], [i32; 2])> = boxes.iter().map(|(_, p, osz)| (*p, *osz)).collect();
                     let (target, g, t) = align(raw, sz, &others);
                     guides = g;
                     aligned_to = t;
@@ -216,7 +219,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
                     let Some((p, sz)) = state.modules.get(id).map(|m| (m.pos, m.size)) else { continue };
                     let r = state.rack.module_rect(p, sz, origin).translate(d);
                     module_widget::draw_module(ui, &painter, state, id, r);
-                    draw_selected(&painter, r);
+                    draw_selected(&painter, with_gutter(state, id, r));
                 }
             }
             if let (Some(pos), DragState::DraggingFromCatalog { module_type, .. }) = (cursor_pos, &state.drag_state) {
@@ -231,6 +234,14 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
             let clip_layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("decor_clip_layer"));
             ctx.set_sublayer(cable_layer, clip_layer);
             let clip_painter = ui.painter().clone().with_layer_id(clip_layer).with_clip_rect(rect);
+            // gutters sit under their modules, following a module being dragged
+            let shift = state.drag_delta().map(|d| [d.x / state.rack.scale, d.y / state.rack.scale]);
+            let gutters: Vec<crate::decor::GutterHost> = state
+                .modules
+                .iter()
+                .map(|(id, m)| state.gutter_host(m, shift.filter(|_| state.selected.contains(&id)).unwrap_or([0.0; 2])))
+                .collect();
+            state.decor.sync_gutters(gutters);
             decor_ui::compute_routes(state, origin, cursor_pos);
             decor_ui::draw_clip_bases(&cable_painter, state, origin);
             decor_ui::draw_over(&clip_painter, state, origin, cursor_pos);
@@ -242,6 +253,8 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
             if !hovering_trash {
                 decor_ui::draw_move_blocked(&painter, &clip_painter, state, origin);
             }
+            // a gutter that couldn't open: what's in its way
+            super::gutter_warning::draw_highlights(&clip_painter, state, origin);
 
             if module_dragging || decor_moving {
                 let size = if hovering_trash { theme::TRASH_ZONE_HOVER_SIZE } else { theme::TRASH_ZONE_SIZE };
@@ -287,7 +300,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
             if released {
                 if let (Some(start), Some(pos)) = (state.box_select.take(), cursor_pos) {
                     let b = egui::Rect::from_two_pos(start, pos);
-                    for (id, p, sz) in &ids {
+                    for (id, p, sz) in &boxes {
                         if state.rack.module_rect(*p, *sz, origin).intersects(b) {
                             state.selected.insert(*id);
                         }
@@ -323,8 +336,9 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
                 cable::interaction::cancel_cable_drag(state);
             }
 
+            // a module's open gutter counts as the module: clicking or dragging it picks the module
             let module_at = |state: &AppState, pos: egui::Pos2| {
-                state.modules.iter().find(|(_, m)| state.rack.module_rect(m.pos, m.size, origin).contains(pos)).map(|(id, m)| (id, m.pos, m.size))
+                state.modules.iter().find(|(_, m)| state.module_box_rect(m, origin).contains(pos)).map(|(id, m)| (id, m.pos, m.size))
             };
 
             if response.clicked() {
@@ -391,7 +405,8 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
 fn fit_view(state: &mut AppState, rect: egui::Rect) {
     let mut bounds: Option<egui::Rect> = None;
     for m in state.modules.values() {
-        let r = egui::Rect::from_min_size(egui::pos2(m.pos[0] as f32, m.pos[1] as f32), egui::vec2(m.size[0] as f32, m.size[1] as f32));
+        let (p, sz) = state.module_box(m);
+        let r = egui::Rect::from_min_size(egui::pos2(p[0] as f32, p[1] as f32), egui::vec2(sz[0] as f32, sz[1] as f32));
         bounds = Some(bounds.map_or(r, |b| b.union(r)));
     }
     let Some(b) = bounds else { return };
@@ -406,6 +421,12 @@ fn fit_view(state: &mut AppState, rect: egui::Rect) {
     let left = ((rect.width() - size.x) * 0.5).max(margin);
     let top = ((rect.height() - size.y) * 0.5).max(margin);
     state.rack_pan = egui::vec2(left - b.min.x * scale, top - b.min.y * scale);
+}
+
+// a module's screen rect `r` grown to take in its open gutters
+fn with_gutter(state: &AppState, id: ModuleId, r: egui::Rect) -> egui::Rect {
+    let extra = state.modules.get(id).map_or(0, |m| state.gutter_extra(m));
+    egui::Rect::from_min_max(r.min, r.max + egui::vec2(0.0, extra as f32 * state.rack.scale))
 }
 
 // stays 2 px outside the module at any zoom
@@ -483,7 +504,7 @@ fn draw_partner_jacks(p: &egui::Painter, state: &AppState, origin: egui::Pos2) {
         }
         // the clip slots it's routed through
         if let Some(key) = state.cable_key(id) {
-            for clip in &state.decor.model.clips {
+            for clip in state.decor.model.clips.iter().filter(|c| !c.hidden) {
                 for h in clip.held.iter().filter(|h| h.cable == key) {
                     let at = crate::decor::to_screen(clip.slot_point(h.slot), origin, scale);
                     let rr = crate::decor::SLOT_GAP * 0.6 * scale;
@@ -539,6 +560,16 @@ fn keyboard(ctx: &egui::Context, state: &mut AppState) {
         let cursor = ctx.input(|i| i.pointer.hover_pos());
         decor_ui::rotate_key(state, cursor);
     }
+    // G opens or closes the gutters of the selected modules, else the one under the pointer
+    if ctx.input(|i| i.key_pressed(egui::Key::G) && i.modifiers.is_none()) && matches!(state.drag_state, DragState::Idle) {
+        let mut ids: Vec<ModuleId> = state.selected.iter().copied().collect();
+        if ids.is_empty() {
+            let cursor = ctx.input(|i| i.pointer.hover_pos());
+            let origin = state.rack_origin;
+            ids.extend(cursor.and_then(|p| state.modules.iter().find(|(_, m)| state.module_box_rect(m, origin).contains(p)).map(|(id, _)| id)));
+        }
+        state.toggle_gutters(&ids);
+    }
     // copy/paste modules with their settings and the cables between them
     let (copy, paste) = ctx.input(|i| {
         let copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy))
@@ -575,7 +606,7 @@ fn keyboard(ctx: &egui::Context, state: &mut AppState) {
                 let c = state.rack.to_canvas(p, state.rack_origin);
                 [crate::decor::snap1(c[0]), crate::decor::snap1(c[1])]
             });
-            let modules: Vec<([i32; 2], [i32; 2])> = state.modules.values().map(|m| (m.pos, m.size)).collect();
+            let modules = state.module_boxes(|_| false);
             state.decor.paste(&items, at, &modules);
             state.selected.clear();
         } else {
@@ -639,7 +670,7 @@ fn paste_clipboard(state: &mut AppState, cursor: Option<egui::Pos2>) {
     // at the pointer, else near the origin, then shifted right until clear
     let base = cursor.map(|p| snap(state.rack.to_canvas(p, state.rack_origin))).unwrap_or([GRID * 2, GRID * 2]);
     // clear of modules and clips
-    let mut taken: Vec<([i32; 2], [i32; 2])> = state.modules.values().map(|m| (m.pos, m.size)).collect();
+    let mut taken = state.module_boxes(|_| false);
     taken.extend(state.decor.clip_boxes());
     let fits = |b: [i32; 2]| {
         mods.iter().zip(&types).all(|((_, off, ..), t)| {
@@ -911,6 +942,58 @@ mod tests {
 
     fn key(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
         egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+    }
+
+    #[test]
+    fn hanging_cables_keep_their_shape_while_zooming() {
+        use apricott_common::ipc::{IpcCable, IpcJack, IpcModule};
+        let (ctx, mut state) = test_canvas();
+        let mods: Vec<IpcModule> = [("Hotkey Detector", [-112, -96]), ("Control Board 4", [192, -384])]
+            .iter()
+            .enumerate()
+            .map(|(k, (ty, at))| {
+                let uid = k as u64 + 1;
+                let mt = crate::registry::find_module_type(ty).unwrap();
+                let jacks = mt.jack_defs.iter().map(|j| IpcJack {
+                    jack_id: uid * 100 + j.jack_id as u64, jack_id_num: j.jack_id, kind: format!("{:?}", j.kind),
+                    label: j.label.clone(), offset: j.offset, jack_style: j.jack_style, signal: j.signal,
+                });
+                IpcModule {
+                    module_id: uid, uid, pos: *at, type_name: mt.name.clone(), slot_index: 0, jacks: jacks.collect(),
+                    audio_kind: "lua_processor".into(), device_name: String::new(), device_label: String::new(), device_port: String::new(), params: vec![],
+                }
+            })
+            .collect();
+        let cable = IpcCable { cable_id: 1, from_jack: 101, to_jack: 205, color_index: 0 };
+        state.apply_full_state(8, 2, &mods, &[cable], "Test".into(), vec![], vec![], "");
+        assert_eq!(state.cable_tweaks.mode, crate::cable::physics::CableMode::Physics);
+        let mut time = 0.0;
+        // the drawn cable, from its first jack, in base px
+        let mut shape = |state: &mut AppState| {
+            run_frame(&ctx, state, &mut time, vec![]);
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let (paths, ..) = crate::cable::renderer::draw_cables(&painter, &painter, state, state.rack_origin);
+            let (s, v) = (state.rack.scale, &paths[0].1);
+            v.iter().map(|p| ((*p - v[0]) / s).to_pos2()).collect::<Vec<egui::Pos2>>()
+        };
+        state.rack_zoom = 0.5;
+        state.zoom_target = 0.5;
+        for _ in 0..600 {
+            shape(&mut state);
+        }
+        let settled = shape(&mut state);
+        let far = |p: &[egui::Pos2], q: &[egui::Pos2]| p.iter().map(|x| q.iter().map(|y| x.distance(*y)).fold(f32::MAX, f32::min)).fold(0.0, f32::max);
+        // scroll in and out about different points: the cable zooms with the canvas
+        // (it used to swing, or start over from straight after a big jump)
+        for (target, anchor) in [(2.5, egui::pos2(100.0, 900.0)), (0.6, egui::pos2(1400.0, 100.0))] {
+            state.zoom_target = target;
+            state.zoom_anchor = anchor;
+            for f in 0..90 {
+                let now = shape(&mut state);
+                let d = far(&now, &settled).max(far(&settled, &now));
+                assert!(d < 1.0, "zoom {:.2}, frame {f}: {d:.1} px off its shape", state.rack_zoom);
+            }
+        }
     }
 
     #[test]

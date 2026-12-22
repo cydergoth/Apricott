@@ -1769,6 +1769,17 @@
   "texts": [],
   "strokes": []
  },
+ "clip/6-slot": {
+  "name": "clip / 6-slot",
+  "w": 84,
+  "h": 15,
+  "ox": 0.0,
+  "oy": 0.0,
+  "vw": 84.0,
+  "vh": 15.0,
+  "texts": [],
+  "strokes": []
+ },
  "clip/12-slot": {
   "name": "clip / 12-slot",
   "w": 156,
@@ -2078,6 +2089,17 @@
   "ox": 0.0,
   "oy": 0.0,
   "vw": 60.0,
+  "vh": 15.0,
+  "texts": [],
+  "strokes": []
+ },
+ "clip/6-slot-teeth": {
+  "name": "clip / 6-slot teeth",
+  "w": 84,
+  "h": 15,
+  "ox": 0.0,
+  "oy": 0.0,
+  "vw": 84.0,
   "vh": 15.0,
   "texts": [],
   "strokes": []

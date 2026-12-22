@@ -150,6 +150,23 @@ impl CablePhysics {
         self.initialized = true;
     }
 
+    /// The canvas view went from `from` to `to` (origin, scale): carry the rope with
+    /// it. Its nodes are screen points, so left where they were a zoom or pan would
+    /// drag the ends away from the middle and the whole cable would swing and settle
+    /// again (or start over, after a big jump).
+    pub fn reframe(&mut self, from: (Pos2, f32), to: (Pos2, f32)) {
+        let k = to.1 / from.1;
+        if !k.is_finite() || k <= 0.0 {
+            return;
+        }
+        for p in self.nodes.iter_mut().chain(self.prev_nodes.iter_mut()) {
+            *p = to.0 + (*p - from.0) * k;
+        }
+        for o in &mut self.rest_offsets {
+            *o *= k;
+        }
+    }
+
     fn midpoint(&self, i: usize) -> Pos2 {
         ((self.nodes[i - 1].to_vec2() + self.nodes[i + 1].to_vec2()) * 0.5).to_pos2()
     }

@@ -19,3 +19,8 @@ x = 48
 y = 95
 jack_id = 2
 jack_style = 2
+
+[[gutters]]
+name = "Below the OUT jacks"
+y = 115
+slots = 2
