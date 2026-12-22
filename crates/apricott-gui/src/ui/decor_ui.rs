@@ -15,8 +15,9 @@ const CABLE_END_CLEAR: f32 = 24.0;
 // a grabbed cable drops into a free slot this close
 const SLOT_SNAP: f32 = 14.0;
 
+// over a module or its open gutter
 fn module_at(state: &AppState, pos: egui::Pos2, origin: egui::Pos2) -> bool {
-    state.modules.values().any(|m| state.rack.module_rect(m.pos, m.size, origin).contains(pos))
+    state.modules.values().any(|m| state.module_box_rect(m, origin).contains(pos))
 }
 
 // ---- cable routes ----
@@ -26,9 +27,40 @@ fn live_jack_pos(state: &AppState, jack: JackId, origin: egui::Pos2) -> Option<e
     state.jack_world_pos(jack, origin)
 }
 
-// `r` (canvas px) overlaps a module not in `skip`
+// `r` (canvas px) overlaps a module not in `skip`, or its open gutter
 fn clip_on_module(state: &AppState, r: [i32; 4], skip: &[ModuleId]) -> bool {
-    state.modules.iter().filter(|(id, _)| !skip.contains(id)).any(|(_, m)| overlaps_sized(m.pos, m.size, [r[0], r[1]], [r[2], r[3]]))
+    state.module_boxes(|id| skip.contains(&id)).iter().any(|(p, sz)| overlaps_sized(*p, *sz, [r[0], r[1]], [r[2], r[3]]))
+}
+
+// the open gutter under `pos` (screen), as a clip index
+fn gutter_under(state: &AppState, pos: egui::Pos2, origin: egui::Pos2) -> Option<usize> {
+    state.decor.gutter_at(state.rack.to_canvas(pos, origin))
+}
+
+// a new clip in gutter `g`, its left edge near canvas `x`; None (with the bump sound)
+// if another clip is in the way
+fn add_gutter_clip(state: &mut AppState, g: usize, x: f32) -> Option<usize> {
+    let d = &mut state.decor;
+    d.model.clips.push(Clip { slots: 1, ..Default::default() });
+    let i = d.model.clips.len() - 1;
+    d.mount_clip(i, Some(g), x);
+    let m = d.model.clips[i].mount;
+    if m.is_none_or(|m| d.mount_taken(m.owner, m.gutter, m.x, i)) {
+        d.model.clips.pop();
+        state.ui_sounds.play_module_in();
+        return None;
+    }
+    d.select_only(DecorRef::Clip(i));
+    d.changed = true;
+    state.selected.clear();
+    state.ui_sounds.play_jack_in();
+    Some(i)
+}
+
+// clip `i` sits in a gutter where another clip already is
+fn mount_clash(state: &AppState, i: usize) -> bool {
+    let d = &state.decor;
+    d.model.clips.get(i).and_then(|c| c.mount).is_some_and(|m| d.mount_taken(m.owner, m.gutter, m.x, i))
 }
 
 // change clip `i`, unless that puts it on a module
@@ -86,6 +118,7 @@ pub fn compute_routes(state: &mut AppState, origin: egui::Pos2, cursor: Option<e
             .clips
             .iter()
             .enumerate()
+            .filter(|(_, c)| !c.hidden)
             .flat_map(|(ci, c)| {
                 c.held
                     .iter()
@@ -118,9 +151,11 @@ pub fn compute_routes(state: &mut AppState, origin: egui::Pos2, cursor: Option<e
         if pts.is_empty() {
             continue;
         }
+        let mut mounted: Vec<bool> = pts.iter().map(|p| state.decor.model.clips.get(p.3).is_some_and(|c| c.mount.is_some())).collect();
         let mut route = vec![(a, egui::Vec2::ZERO, [0.0; 2])];
         route.extend(pts.into_iter().map(|p| (p.0, p.1, p.4)));
         route.push((b, egui::Vec2::ZERO, [0.0; 2]));
+        ease_gutter_ends(&mut route, &mut mounted, scale);
         state.decor.routes.insert(*id, route);
     }
     compute_lift_routes(state, origin);
@@ -135,22 +170,25 @@ fn compute_loose(state: &mut AppState, origin: egui::Pos2) {
         let Some(anchor) = live_jack_pos(state, jack, origin) else { continue };
         let plug = decor::to_screen(l.at, origin, scale);
         let (a, b) = if l.picked_start { (plug, anchor) } else { (anchor, plug) };
-        let mut pts: Vec<(egui::Pos2, egui::Vec2, u32, [f32; 2])> = state
+        let mut pts: Vec<(egui::Pos2, egui::Vec2, u32, [f32; 2], bool)> = state
             .decor
             .model
             .clips
             .iter()
+            .filter(|c| !c.hidden)
             .flat_map(|c| {
                 c.held
                     .iter()
                     .filter(|h| h.cable == l.key)
-                    .map(move |h| (decor::to_screen(c.slot_point(h.slot), origin, scale), c.pass_dir() * c.channel_half() * scale, h.seq, c.bar_ends(h.slot).map(|e| e * scale)))
+                    .map(move |h| (decor::to_screen(c.slot_point(h.slot), origin, scale), c.pass_dir() * c.channel_half() * scale, h.seq, c.bar_ends(h.slot).map(|e| e * scale), c.mount.is_some()))
             })
             .collect();
         decor::order_points(a, b, &mut pts, |p| (p.2, p.0));
+        let mut mounted: Vec<bool> = pts.iter().map(|p| p.4).collect();
         let mut route = vec![(a, egui::Vec2::ZERO, [0.0; 2])];
         route.extend(pts.into_iter().map(|p| (p.0, p.1, p.3)));
         route.push((b, egui::Vec2::ZERO, [0.0; 2]));
+        ease_gutter_ends(&mut route, &mut mounted, scale);
         out.push(decor::LooseDraw { index, route, loose_is_start: l.picked_start, up: state.jack_upright(jack), color: l.color });
     }
     state.decor.loose_draw = out;
@@ -172,28 +210,102 @@ fn compute_lift_routes(state: &mut AppState, origin: egui::Pos2) {
         };
         let (Some(hand), Some(anchor)) = (hand, live_jack_pos(state, l.anchor, origin)) else { continue };
         let (a, b) = if l.picked_start { (hand, anchor) } else { (anchor, hand) };
-        let mut pts: Vec<(egui::Pos2, egui::Vec2, u32, [f32; 2])> = state
+        let mut pts: Vec<(egui::Pos2, egui::Vec2, u32, [f32; 2], bool)> = state
             .decor
             .model
             .clips
             .iter()
+            .filter(|c| !c.hidden)
             .flat_map(|c| {
                 c.held
                     .iter()
                     .filter(|h| h.cable == l.key)
-                    .map(move |h| (decor::to_screen(c.slot_point(h.slot), origin, scale), c.pass_dir() * c.channel_half() * scale, h.seq, c.bar_ends(h.slot).map(|e| e * scale)))
+                    .map(move |h| (decor::to_screen(c.slot_point(h.slot), origin, scale), c.pass_dir() * c.channel_half() * scale, h.seq, c.bar_ends(h.slot).map(|e| e * scale), c.mount.is_some()))
             })
             .collect();
         if pts.is_empty() {
             continue;
         }
         decor::order_points(a, b, &mut pts, |p| (p.2, p.0));
+        let mut mounted: Vec<bool> = pts.iter().map(|p| p.4).collect();
         let mut route = vec![(a, egui::Vec2::ZERO, [0.0; 2])];
         route.extend(pts.into_iter().map(|p| (p.0, p.1, p.3)));
         route.push((b, egui::Vec2::ZERO, [0.0; 2]));
+        ease_gutter_ends(&mut route, &mut mounted, scale);
         out.push((l.anchor, route));
     }
     state.decor.lift_routes = out;
+}
+
+/// A cable held in a gutter's clips runs along the groove until it's level with its
+/// plug, then turns to it. At each end of `route` (jack, stops..., jack) whose
+/// neighbouring stop is a clip in a gutter (`mounted[i]` for stop `i + 1`) and whose
+/// jack is off to the side of the gutter:
+/// - a clip well short of the jack has its channel carried on along the groove to
+///   just before the jack, so the cable stays in the groove up to the turn;
+/// - a clip a little short of it is left as it is: the cable turns tighter out of it;
+/// - a clip under the jack (or just past it), which the cable can't bend round to
+///   the jack from, has its channel moved back to the tightest turn before the jack:
+///   the cable turns from the groove there, often still inside the clip, not looping
+///   back from past it. If the next clip already reaches that far, the cable turns
+///   from that one.
+fn ease_gutter_ends(route: &mut Vec<crate::cable::routing::RoutePt>, mounted: &mut Vec<bool>, scale: f32) {
+    let r = crate::cable::routing::CORNER_R * scale;
+    // the router's curve off a channel reaches 2.5 corner radii along it: ending the
+    // channel that far short of the plug turns the cable straight onto it. It can
+    // turn in half that, a little over a radius (any less and the router takes the
+    // plug for behind the channel and loops round): near a card's edge there's
+    // often no more room than that
+    let lead = 2.5 * r;
+    let tight = 1.25 * r;
+    // jacks and clips sit on a 16 px grid, so a distance often lands right on one of
+    // these lines; this much leeway keeps it on the same side at every zoom
+    let eps = 0.25 * scale;
+    let channel = |a: f32, b: f32, y: f32, ends: [f32; 2]| (egui::pos2((a + b) * 0.5, y), egui::vec2(((b - a) * 0.5).abs(), 0.0), ends);
+    for start in [true, false] {
+        for _ in 0..3 {
+            let n = route.len();
+            if n < 3 {
+                return;
+            }
+            let (stop, jack, other) = if start { (1, 0, 2) } else { (n - 2, n - 1, n - 3) };
+            if !mounted.get(stop - 1).copied().unwrap_or(false) {
+                break;
+            }
+            let ((c, d, ends), j) = (route[stop], route[jack].0);
+            // only along a gutter, with the plug off to its side
+            if d.y.abs() > 1e-3 || (j.y - c.y).abs() < 2.0 * r - eps {
+                break;
+            }
+            // the way the cable goes on from the jack's end of the gutter
+            let away = if route[other].0.x >= j.x - eps { 1.0 } else { -1.0 };
+            let half = d.x.abs();
+            // from the jack to the clip's side nearest it
+            let ahead = (c.x - j.x) * away;
+            let gap = ahead - half;
+            if gap >= lead - eps {
+                // well short of the jack: on along the groove to the turn
+                route[stop] = channel(j.x + away * lead, c.x + away * half, c.y, ends);
+                break;
+            }
+            if gap >= tight - eps || ahead <= -2.0 * lead + eps {
+                // a little short: a tighter turn out of the clip. Well past the jack:
+                // it was put there, it loops back round
+                break;
+            }
+            // under the jack: the turn comes before it, unless the next clip is already there
+            let near = j.x + away * tight;
+            let other_stop = other != 0 && other != n - 1;
+            // (within 0.75 px: ends sit on whole and half pixels, so never a tie)
+            if other_stop && (route[other].0.x - away * route[other].1.x.abs() - near) * away <= 0.75 * scale {
+                route.remove(stop);
+                mounted.remove(stop - 1);
+                continue;
+            }
+            route[stop] = channel(near, near + away, c.y, ends);
+            break;
+        }
+    }
 }
 
 fn loose_at(state: &AppState, pos: egui::Pos2) -> Option<usize> {
@@ -257,16 +369,15 @@ fn add_stop(state: &mut AppState, key: decor::CableKey, ci: usize, slot: u8, fro
 // clipped cable in a groove at `p` as (clip, held index)
 fn held_at(state: &AppState, p: egui::Pos2, origin: egui::Pos2) -> Option<(usize, usize)> {
     let scale = state.rack.scale;
-    for (ci, c) in state.decor.model.clips.iter().enumerate().rev() {
-        let [w, h] = c.size();
-        let r = egui::Rect::from_min_size(decor::to_screen([c.pos[0] as f32, c.pos[1] as f32], origin, scale), egui::vec2(w, h) * scale);
-        if !r.expand(2.0).contains(p) {
+    for (ci, c) in state.decor.model.clips.iter().enumerate().rev().filter(|(_, c)| !c.hidden) {
+        if !c.screen_rect(origin, scale).expand(2.0).contains(p) {
             continue;
         }
         for (hi, hd) in c.held.iter().enumerate() {
             let sp = decor::to_screen(c.slot_point(hd.slot), origin, scale);
-            let along = if c.vertical { (p.y - sp.y).abs() } else { (p.x - sp.x).abs() };
-            if along <= decor::SLOT_GAP * 0.5 * scale + 1.0 {
+            // across the groove, which runs along pass_dir
+            let across = if c.pass_dir().x != 0.0 { (p.y - sp.y).abs() } else { (p.x - sp.x).abs() };
+            if across <= c.slot_half() * scale + 1.0 {
                 return Some((ci, hi));
             }
         }
@@ -287,7 +398,7 @@ fn place_rect(item: DecorItem, vertical: bool, c: [f32; 2]) -> [i32; 4] {
 pub fn draw_item(painter: &egui::Painter, item: DecorItem, vertical: bool, r: egui::Rect, scale: f32) {
     match item {
         DecorItem::Clip(n) => {
-            let c = Clip { pos: [0, 0], slots: n, vertical, held: Vec::new() };
+            let c = Clip { pos: [0, 0], slots: n, vertical, held: Vec::new(), ..Default::default() };
             decor::draw_clip_body(painter, &c, r.min, scale);
             decor::draw_clip_teeth(painter, &c, r.min, scale);
         }
@@ -310,6 +421,18 @@ fn draw_place_ghost(painter: &egui::Painter, state: &AppState, origin: egui::Pos
     }
     let scale = state.rack.scale;
     let r = place_rect(*item, *vertical, state.rack.to_canvas(c, origin));
+    // over an open gutter, a clip drops into it
+    if let (DecorItem::Clip(_), Some(g)) = (item, gutter_under(state, c, origin)) {
+        let mut d = decor::DecorUi::default();
+        d.model.clips = vec![state.decor.model.clips[g].clone(), Clip::default()];
+        d.mount_clip(1, Some(0), r[0] as f32);
+        let ghost = &d.model.clips[1];
+        let m = ghost.mount.unwrap_or(decor::Mount { owner: 0, gutter: 0, x: 0, line: None });
+        decor::draw_clip_body(painter, ghost, origin, scale);
+        decor::draw_clip_teeth(painter, ghost, origin, scale);
+        draw_place_outline(painter, state.decor.mount_taken(m.owner, m.gutter, m.x, usize::MAX), ghost.screen_rect(origin, scale));
+        return;
+    }
     let sr = decor::screen_rect(r, origin, scale);
     draw_item(painter, *item, *vertical, sr, scale);
     draw_place_outline(painter, matches!(item, DecorItem::Clip(_)) && clip_on_module(state, r, &[]), sr);
@@ -337,9 +460,10 @@ pub fn draw_under(painter: &egui::Painter, state: &AppState, origin: egui::Pos2,
     draw_place_ghost(painter, state, origin, cursor, false);
 }
 
-/// Clip bodies, drawn before the cables.
+/// Clip bodies, drawn before the cables: gutters first, under the clips in them.
 pub fn draw_clip_bases(painter: &egui::Painter, state: &AppState, origin: egui::Pos2) {
-    for c in &state.decor.model.clips {
+    let shown = || state.decor.model.clips.iter().filter(|c| !c.hidden);
+    for c in shown().filter(|c| c.is_gutter()).chain(shown().filter(|c| !c.is_gutter())) {
         decor::draw_clip_body(painter, c, origin, state.rack.scale);
     }
 }
@@ -347,7 +471,7 @@ pub fn draw_clip_bases(painter: &egui::Painter, state: &AppState, origin: egui::
 /// Clip teeth, highlight and selection, and a clip being placed, over the cables.
 pub fn draw_over(painter: &egui::Painter, state: &AppState, origin: egui::Pos2, cursor: Option<egui::Pos2>) {
     let scale = state.rack.scale;
-    for (i, c) in state.decor.model.clips.iter().enumerate() {
+    for (i, c) in state.decor.model.clips.iter().enumerate().filter(|(_, c)| !c.hidden) {
         decor::draw_clip_teeth(painter, c, origin, scale);
         let hl = state.decor.slot_target.filter(|(ci, _)| *ci == i).map(|(_, s)| s);
         decor::draw_clip(painter, c, origin, scale, state.decor.is_selected(DecorRef::Clip(i)), hl);
@@ -368,7 +492,8 @@ pub fn rotate_key(state: &mut AppState, cursor: Option<egui::Pos2>) {
     match &mut state.decor.drag {
         // a clip in the hand turns about the pointer, the slot held stays under it
         Some(DecorDrag::Move { what: DecorRef::Clip(i), grab, decor, carried, turned, .. }) if decor.is_empty() && carried.is_empty() => {
-            if let Some(c) = state.decor.model.clips.get_mut(*i) {
+            // a clip in a gutter lies across it
+            if let Some(c) = state.decor.model.clips.get_mut(*i).filter(|c| c.mount.is_none()) {
                 c.vertical = !c.vertical;
                 *grab = [grab[1], grab[0]];
                 *turned = !*turned;
@@ -399,7 +524,8 @@ pub fn rotate_key(state: &mut AppState, cursor: Option<egui::Pos2>) {
 
 // turn clip `i` about its centre, or about a corner if the centre puts it on a module
 fn rotate_clip(state: &mut AppState, i: usize) {
-    let Some(mut c) = state.decor.model.clips.get(i).cloned() else { return };
+    // a clip in a gutter lies across it
+    let Some(mut c) = state.decor.model.clips.get(i).filter(|c| c.mount.is_none()).cloned() else { return };
     let ([x, y], [w0, h0]) = (c.pos, c.size());
     c.rotate();
     let [w1, h1] = c.size();
@@ -480,7 +606,7 @@ pub fn drag_started(state: &mut AppState, pos: egui::Pos2, origin: egui::Pos2, a
                 let keep = state.decor.rect_of(what).and_then(|r| {
                     let mut boxes: Vec<[i32; 4]> = state.decor.inside(what).iter().filter_map(|(w, _)| state.decor.rect_of(*w)).collect();
                     boxes.extend(carried_modules(state, what, r, &state.decor.inside(what)).iter().map(|(id, p)| {
-                        let sz = state.modules.get(*id).map(|m| m.size).unwrap_or([MODULE_W, MODULE_H]);
+                        let sz = state.modules.get(*id).map(|m| state.module_box(m).1).unwrap_or([MODULE_W, MODULE_H]);
                         [p[0], p[1], sz[0], sz[1]]
                     }));
                     if boxes.is_empty() {
@@ -601,8 +727,13 @@ fn start_move(state: &mut AppState, what: DecorRef, canvas: [f32; 2]) {
     carried.retain(|(id, _)| if seen_m.contains(id) { false } else { seen_m.push(*id); true });
     loose.sort_by_key(|(i, _)| *i);
     loose.dedup_by_key(|(i, _)| *i);
+    let was = match what {
+        DecorRef::Clip(i) => state.decor.model.clips.get(i).cloned(),
+        _ => None,
+    };
     state.decor.drag = Some(DecorDrag::Move {
         what,
+        was,
         grab: [canvas[0] - r[0] as f32, canvas[1] - r[1] as f32],
         orig: [r[0], r[1]],
         carried,
@@ -622,9 +753,9 @@ pub fn start_group_move(state: &mut AppState, pos: egui::Pos2, origin: egui::Pos
 
 /// Delete selected decor and modules dropped on the trash.
 pub fn trash_drag(state: &mut AppState) {
-    let Some(DecorDrag::Move { what, orig, carried, decor, loose, turned, .. }) = state.decor.drag.take() else { return };
+    let Some(DecorDrag::Move { what, was, orig, carried, decor, loose, turned, .. }) = state.decor.drag.take() else { return };
     restore_carried(state, &carried);
-    move_back(state, what, orig, &decor, &loose, turned);
+    move_back(state, what, was, orig, &decor, &loose, turned);
     let sel = state.decor.selection();
     state.decor.delete_many(sel);
     state.decor.changed = true;
@@ -645,7 +776,7 @@ pub fn box_select(state: &mut AppState, b: egui::Rect, origin: egui::Pos2) {
     let d = &state.decor;
     let refs: Vec<DecorRef> = (0..d.model.areas.len())
         .map(DecorRef::Area)
-        .chain((0..d.model.clips.len()).map(DecorRef::Clip))
+        .chain(d.free_clips().map(DecorRef::Clip))
         .chain((0..d.model.notes.len()).map(DecorRef::Note))
         .filter(|w| {
             let Some(r) = d.rect_of(*w) else { return false };
@@ -680,22 +811,33 @@ fn move_conflicts(state: &AppState, what: DecorRef, orig: [i32; 2], turned: bool
     }
     let skip: Vec<ModuleId> = carried.iter().map(|(id, _)| *id).collect();
     let moving = |i: usize| DecorRef::Clip(i) == what || decor.iter().any(|(d, _)| *d == DecorRef::Clip(i));
-    let (moved, still): (Vec<_>, Vec<_>) = state.decor.clip_boxes().into_iter().enumerate().partition(|(i, _)| moving(*i));
-    let clips = moved
+    let (moved, still): (Vec<usize>, Vec<usize>) = state.decor.free_clips().partition(|i| moving(*i));
+    let mut clips: Vec<[i32; 4]> = moved
         .into_iter()
-        .map(|(_, (p, sz))| [p[0], p[1], sz[0], sz[1]])
+        .filter_map(|i| state.decor.rect_of(DecorRef::Clip(i)))
         .filter(|r| clip_on_module(state, *r, &skip))
         .collect();
+    // a clip dropped in a gutter where another is
+    if let DecorRef::Clip(i) = what {
+        if mount_clash(state, i) {
+            let c = &state.decor.model.clips[i];
+            let [w, h] = c.size();
+            clips.push([c.pos[0] + c.shift[0].round() as i32, c.pos[1] + c.shift[1].round() as i32, w.round() as i32, h.round() as i32]);
+        }
+    }
     let left: Vec<_> = state
-        .modules
-        .iter()
-        .filter(|(id, _)| !skip.contains(id))
-        .map(|(_, m)| (m.pos, m.size))
-        .chain(still.into_iter().map(|(_, b)| b))
+        .module_boxes(|id| skip.contains(&id))
+        .into_iter()
+        .chain(still.into_iter().filter_map(|i| state.decor.rect_of(DecorRef::Clip(i))).map(|r| ([r[0], r[1]], [r[2], r[3]])))
         .collect();
     let modules = skip
         .into_iter()
-        .filter(|id| state.modules.get(*id).is_some_and(|m| left.iter().any(|(q, qs)| overlaps_sized(*q, *qs, m.pos, m.size))))
+        .filter(|id| {
+            state.modules.get(*id).is_some_and(|m| {
+                let (p, sz) = state.module_box(m);
+                left.iter().any(|(q, qs)| overlaps_sized(*q, *qs, p, sz))
+            })
+        })
         .collect();
     (clips, modules)
 }
@@ -704,12 +846,13 @@ fn move_conflicts(state: &AppState, what: DecorRef, orig: [i32; 2], turned: bool
 pub fn draw_move_blocked(painter: &egui::Painter, clip_painter: &egui::Painter, state: &AppState, origin: egui::Pos2) {
     let Some(DecorDrag::Move { what, orig, carried, decor, turned, .. }) = &state.decor.drag else { return };
     let (clips, modules) = move_conflicts(state, *what, *orig, *turned, carried, decor);
+    let clips = clips.into_iter().map(|r| decor::screen_rect(r, origin, state.rack.scale));
     let scale = state.rack.scale;
     for r in clips {
-        draw_place_outline(clip_painter, true, decor::screen_rect(r, origin, scale));
+        draw_place_outline(clip_painter, true, r);
     }
     for m in modules.iter().filter_map(|id| state.modules.get(*id)) {
-        rack_viewport::draw_slot_glow(painter, "rack/slot-glow-occupied", state.rack.module_rect(m.pos, m.size, origin), scale);
+        rack_viewport::draw_slot_glow(painter, "rack/slot-glow-occupied", state.module_box_rect(m, origin), scale);
     }
 }
 
@@ -717,6 +860,7 @@ pub fn draw_move_blocked(painter: &egui::Painter, clip_painter: &egui::Painter, 
 fn commit_move(
     state: &mut AppState,
     what: DecorRef,
+    was: Option<Clip>,
     orig: [i32; 2],
     carried: Vec<(ModuleId, [i32; 2])>,
     decor: Vec<(DecorRef, [i32; 2])>,
@@ -727,7 +871,7 @@ fn commit_move(
     let (clips, modules) = move_conflicts(state, what, orig, turned, &carried, &decor);
     restore_carried(state, &carried);
     if !clips.is_empty() || !modules.is_empty() {
-        move_back(state, what, orig, &decor, &loose, turned);
+        move_back(state, what, was, orig, &decor, &loose, turned);
         state.ui_sounds.play_module_in();
         return;
     }
@@ -741,8 +885,13 @@ fn commit_move(
 }
 
 // everything back where it was
-fn move_back(state: &mut AppState, what: DecorRef, orig: [i32; 2], decor: &[(DecorRef, [i32; 2])], loose: &[(usize, [f32; 2])], turned: bool) {
-    if turned {
+fn move_back(state: &mut AppState, what: DecorRef, was: Option<Clip>, orig: [i32; 2], decor: &[(DecorRef, [i32; 2])], loose: &[(usize, [f32; 2])], turned: bool) {
+    // a clip goes back as it was, in or out of a gutter
+    if let (DecorRef::Clip(i), Some(was)) = (what, was) {
+        if let Some(c) = state.decor.model.clips.get_mut(i) {
+            *c = was;
+        }
+    } else if turned {
         if let DecorRef::Clip(i) = what {
             if let Some(c) = state.decor.model.clips.get_mut(i) {
                 c.vertical = !c.vertical;
@@ -762,8 +911,8 @@ fn move_back(state: &mut AppState, what: DecorRef, orig: [i32; 2], decor: &[(Dec
 
 /// Cancel a decor drag.
 pub fn cancel_drag(state: &mut AppState) {
-    if let Some(DecorDrag::Move { what, orig, carried, decor, loose, turned, .. }) = state.decor.drag.take() {
-        commit_move(state, what, orig, carried, decor, loose, turned);
+    if let Some(DecorDrag::Move { what, was, orig, carried, decor, loose, turned, .. }) = state.decor.drag.take() {
+        commit_move(state, what, was, orig, carried, decor, loose, turned);
     }
 }
 
@@ -779,7 +928,17 @@ pub fn update_drag(state: &mut AppState, cursor: Option<egui::Pos2>, origin: egu
             let at = snap([p[0] - grab[0], p[1] - grab[1]]);
             let delta = [at[0] - orig[0], at[1] - orig[1]];
             let (what, decor, carried, loose) = (*what, decor.clone(), carried.clone(), loose.clone());
-            d.set_pos(what, at);
+            match what {
+                // a clip on its own drops into a gutter under the pointer, and out again
+                DecorRef::Clip(i) if decor.is_empty() && carried.is_empty() => match d.gutter_at(p) {
+                    Some(g) => d.mount_clip(i, Some(g), at[0] as f32),
+                    None => {
+                        d.mount_clip(i, None, 0.0);
+                        d.set_pos(what, at);
+                    }
+                },
+                _ => d.set_pos(what, at),
+            }
             for (i, o) in loose {
                 if let Some(l) = d.model.loose.get_mut(i) {
                     l.at = [o[0] + delta[0] as f32, o[1] + delta[1] as f32];
@@ -821,10 +980,11 @@ pub fn update_drag(state: &mut AppState, cursor: Option<egui::Pos2>, origin: egu
                 .clips
                 .iter()
                 .enumerate()
+                .filter(|(_, c)| !c.hidden)
                 .flat_map(|(ci, c)| {
                     (0..c.slots)
                         .filter(|s| c.slot_free(*s))
-                        .map(move |s| (ci, s, decor::to_screen(c.slot_point(s), origin, scale).distance(pos)))
+                        .map(move |s| (ci, s, c.slot_dist(s, pos, origin, scale)))
                 })
                 .filter(|x| x.2 <= SLOT_SNAP)
                 .min_by(|a, b| a.2.total_cmp(&b.2))
@@ -847,7 +1007,7 @@ pub fn finish_drag(state: &mut AppState, cursor: Option<egui::Pos2>, origin: egu
             state.decor.tool = None;
             state.decor.changed = true;
         }
-        DecorDrag::Move { what, orig, carried, decor, loose, turned, .. } => commit_move(state, what, orig, carried, decor, loose, turned),
+        DecorDrag::Move { what, was, orig, carried, decor, loose, turned, .. } => commit_move(state, what, was, orig, carried, decor, loose, turned),
         DecorDrag::Cable { key, from } => {
             // a dropped cable goes on top
             if let Some(id) = state.cables.keys().find(|c| state.cable_key(*c) == Some(key)) {
@@ -864,6 +1024,10 @@ pub fn finish_drag(state: &mut AppState, cursor: Option<egui::Pos2>, origin: egu
         DecorDrag::Place { item, vertical } => {
             let Some(pos) = cursor.filter(|p| canvas.contains(*p)) else { return };
             let r = place_rect(item, vertical, state.rack.to_canvas(pos, origin));
+            if let (DecorItem::Clip(_), Some(g)) = (item, gutter_under(state, pos, origin)) {
+                add_gutter_clip(state, g, r[0] as f32);
+                return;
+            }
             if matches!(item, DecorItem::Clip(_)) && clip_on_module(state, r, &[]) {
                 state.ui_sounds.play_module_in();
                 return;
@@ -872,7 +1036,7 @@ pub fn finish_drag(state: &mut AppState, cursor: Option<egui::Pos2>, origin: egu
             d.multi.clear();
             d.sel = Some(match item {
                 DecorItem::Clip(slots) => {
-                    d.model.clips.push(Clip { pos: [r[0], r[1]], slots, vertical, held: Vec::new() });
+                    d.model.clips.push(Clip { pos: [r[0], r[1]], slots, vertical, held: Vec::new(), ..Default::default() });
                     DecorRef::Clip(d.model.clips.len() - 1)
                 }
                 DecorItem::Area => {
@@ -929,9 +1093,14 @@ pub fn clicked(state: &mut AppState, pos: egui::Pos2, origin: egui::Pos2, additi
     }
 }
 
-/// Double-click opens the note under the pointer.
+/// Double-click opens the note under the pointer, or puts a clip in a gutter.
 pub fn double_clicked(state: &mut AppState, pos: egui::Pos2, origin: egui::Pos2) -> bool {
-    match decor::hit(&state.decor, pos, origin, state.rack.scale, false) {
+    let hit = decor::hit(&state.decor, pos, origin, state.rack.scale, false);
+    if let (None | Some((DecorRef::Area(_), _)), Some(g)) = (hit, gutter_under(state, pos, origin)) {
+        let x = state.rack.to_canvas(pos, origin)[0] - decor::CLIP_T * 0.5;
+        return add_gutter_clip(state, g, x).is_some();
+    }
+    match hit {
         Some((DecorRef::Note(i), Part::Move | Part::Resize(_))) => {
             state.decor.select_only(DecorRef::Note(i));
             state.decor.note_edit = Some((i, pos));
@@ -986,6 +1155,7 @@ pub fn popups(ctx: &egui::Context, state: &mut AppState) {
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(130.0);
+                    let mounted = matches!(what, DecorRef::Clip(i) if state.decor.model.clips.get(i).is_some_and(|c| c.mount.is_some()));
                     let d = &mut state.decor;
                     match what {
                         DecorRef::Area(i) => {
@@ -1012,6 +1182,10 @@ pub fn popups(ctx: &egui::Context, state: &mut AppState) {
                                 d.rename = Some((i, label, at));
                                 close = true;
                             }
+                        }
+                        DecorRef::Clip(_) if mounted => {
+                            ui.label("Cable clip, in a gutter");
+                            ui.label(egui::RichText::new("Drag it along the gutter, or out of it").weak());
                         }
                         DecorRef::Clip(i) => {
                             ui.label("Cable clip");
@@ -1170,5 +1344,108 @@ fn note_editor(ctx: &egui::Context, state: &mut AppState) {
     if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.decor.note_edit = None;
         ctx.data_mut(|m| m.remove::<bool>(fid));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, vec2};
+
+    fn jack(x: f32, y: f32) -> crate::cable::routing::RoutePt {
+        (pos2(x, y), egui::Vec2::ZERO, [0.0; 2])
+    }
+    // a gutter clip's slot at x, cables passing along the gutter
+    fn clip(x: f32) -> crate::cable::routing::RoutePt {
+        (pos2(x, 300.0), vec2(10.5, 0.0), [5.0, 21.0])
+    }
+    fn span(p: crate::cable::routing::RoutePt) -> (f32, f32) {
+        (p.0.x - p.1.x, p.0.x + p.1.x)
+    }
+
+    #[test]
+    fn a_cable_in_a_gutter_clip_runs_on_to_its_jack_and_turns() {
+        let lead = 2.5 * crate::cable::routing::CORNER_R;
+        // in from the left, a clip well short of the jack: on along the groove
+        let mut route = vec![jack(-300.0, 320.0), clip(40.0), jack(200.0, 250.0)];
+        ease_gutter_ends(&mut route, &mut vec![true], 1.0);
+        assert_eq!(span(route[1]), (29.5, 200.0 - lead));
+        // a clip right under the jack: the tightest turn before it, no loop past it
+        let tight = 1.25 * crate::cable::routing::CORNER_R;
+        let mut route = vec![jack(-300.0, 320.0), clip(40.0), clip(200.0), jack(200.0, 250.0)];
+        ease_gutter_ends(&mut route, &mut vec![true, true], 1.0);
+        assert_eq!(route.len(), 4);
+        assert_eq!(span(route[2]), (200.0 - tight - 1.0, 200.0 - tight));
+        // a clip a little short of it, as at a card's edge: left be, a tighter turn out of it
+        let mut route = vec![jack(-300.0, 320.0), clip(160.0), jack(200.0, 250.0)];
+        ease_gutter_ends(&mut route, &mut vec![true], 1.0);
+        assert_eq!(route[1], clip(160.0));
+        // and if the clip before it already reaches there, from that one
+        let mut route = vec![jack(-300.0, 320.0), clip(40.0), clip(62.0), jack(60.0, 250.0)];
+        let mut m = vec![true, true];
+        ease_gutter_ends(&mut route, &mut m, 1.0);
+        assert_eq!(route.len(), 3);
+        assert_eq!(m.len(), 1);
+        // the same at the cable's start
+        let mut route = vec![jack(200.0, 250.0), clip(40.0), jack(-300.0, 320.0)];
+        ease_gutter_ends(&mut route, &mut vec![true], 1.0);
+        assert_eq!(span(route[1]), (29.5, 200.0 - lead));
+    }
+
+    // routed at `scale` from a world-space route, back in world space
+    fn routed_at(world: &[crate::cable::routing::RoutePt], mounted: &[bool], scale: f32) -> Vec<egui::Pos2> {
+        let o = pos2(123.37, -45.81); // pan never lines up with anything
+        let mut route: Vec<_> = world.iter().map(|(p, d, e)| (o + p.to_vec2() * scale, *d * scale, e.map(|x| x * scale))).collect();
+        ease_gutter_ends(&mut route, &mut mounted.to_vec(), scale);
+        crate::cable::routing::route_path(&route, scale).iter().map(|p| pos2((p.x - o.x) / scale, (p.y - o.y) / scale)).collect()
+    }
+
+    // farthest any point of `p` is from the polyline `q`
+    fn off_by(p: &[egui::Pos2], q: &[egui::Pos2]) -> f32 {
+        let seg = |x: egui::Pos2, a: egui::Pos2, b: egui::Pos2| {
+            let ab = b - a;
+            let t = if ab.length_sq() > 0.0 { ((x - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) } else { 0.0 };
+            x.distance(a + ab * t)
+        };
+        p.iter().map(|x| q.windows(2).map(|w| seg(*x, w[0], w[1])).fold(f32::MAX, f32::min)).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn gutter_cables_keep_their_shape_at_every_zoom() {
+        // on the 16 px grid, as on a Control Board: a channel run on to exactly 2.5
+        // radii short of its jack, and a jack exactly 2 radii below the gutter line.
+        // Both sat right on a line and flipped shape from one zoom step to the next
+        let cases: [(Vec<crate::cable::routing::RoutePt>, Vec<bool>); 2] = [
+            (vec![jack(0.0, 0.0), (pos2(100.0, 41.0), vec2(10.5, 0.0), [48.0, 12.0]), jack(772.0, 372.0)], vec![true]),
+            (
+                vec![jack(0.0, 0.0), (pos2(195.5, 281.0), vec2(10.5, 0.0), [12.0, 24.0]), (pos2(388.5, 287.0), vec2(10.5, 0.0), [12.0, 72.0]), jack(404.0, 319.0)],
+                vec![true, true],
+            ),
+        ];
+        for (route, mounted) in &cases {
+            let base = routed_at(route, mounted, 1.0);
+            for k in 0..=150 {
+                let s = 0.5 + k as f32 * 0.01;
+                let at = routed_at(route, mounted, s);
+                let d = off_by(&at, &base).max(off_by(&base, &at));
+                assert!(d < 1.0, "zoom {s}: {d:.1} px off the zoom-1 shape");
+            }
+        }
+    }
+
+    #[test]
+    fn other_clips_and_far_off_ones_are_left_alone() {
+        // a clip on the canvas
+        let mut route = vec![jack(-300.0, 320.0), clip(40.0), jack(200.0, 250.0)];
+        ease_gutter_ends(&mut route, &mut vec![false], 1.0);
+        assert_eq!(route[1], clip(40.0));
+        // a jack in line with the gutter, not off to its side
+        let mut route = vec![jack(-300.0, 320.0), clip(40.0), jack(200.0, 305.0)];
+        ease_gutter_ends(&mut route, &mut vec![true], 1.0);
+        assert_eq!(route[1], clip(40.0));
+        // a clip put well past its jack loops back, as placed
+        let mut route = vec![jack(-300.0, 320.0), clip(400.0), jack(200.0, 250.0)];
+        ease_gutter_ends(&mut route, &mut vec![true], 1.0);
+        assert_eq!(route[1], clip(400.0));
     }
 }

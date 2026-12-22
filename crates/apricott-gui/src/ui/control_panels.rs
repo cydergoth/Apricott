@@ -33,12 +33,16 @@ impl StripLayout {
     }
 }
 
-// column layouts from the board's jacks
-fn board_layout(jacks: &[(u8, [f32; 2])], rect: Rect, scale: f32) -> Vec<StripLayout> {
+// column layouts from the board's jacks, as its type places them. Open cable
+// gutters (`shifts`) move everything below their line down, so each part is
+// placed from its jack first and shifted after
+fn board_layout(jacks: &[(u8, [f32; 2])], rect: Rect, scale: f32, shifts: &[(f32, f32)]) -> Vec<StripLayout> {
     let at = |off: [f32; 2]| {
         let o = jack_offset(off);
         rect.min + Vec2::new(o[0], o[1]) * scale
     };
+    // screen y (unshifted) to screen y past the open gutters above it
+    let sy = |y: f32| rect.min.y + crate::state::shifted_y((y - rect.min.y) / scale, shifts) * scale;
     let pos: HashMap<u8, Pos2> = jacks.iter().map(|(n, o)| (*n, at(*o))).collect();
     let mut cols: Vec<u8> = jacks.iter().map(|(n, _)| control::board_role(*n).0).filter(|c| *c != control::NO_COL).collect();
     cols.sort();
@@ -62,18 +66,18 @@ fn board_layout(jacks: &[(u8, [f32; 2])], rect: Rect, scale: f32) -> Vec<StripLa
         .zip(centres)
         .map(|(&col, cx)| {
             let mute = pos.get(&control::board_jack(col, control::ROLE_MUTE)).map(|p| {
-                Rect::from_center_size(Pos2::new(p.x, p.y - 30.0 * scale), Vec2::new(36.0, 16.0) * scale)
+                Rect::from_center_size(Pos2::new(p.x, sy(p.y - 30.0 * scale)), Vec2::new(36.0, 16.0) * scale)
             });
             let profiles = (control::ROLE_P1..=control::ROLE_P3)
                 .filter_map(|r| pos.get(&control::board_jack(col, r)))
-                .map(|p| Rect::from_center_size(Pos2::new(p.x, p.y - 22.0 * scale), Vec2::new(18.0, 13.0) * scale))
+                .map(|p| Rect::from_center_size(Pos2::new(p.x, sy(p.y - 22.0 * scale)), Vec2::new(18.0, 13.0) * scale))
                 .collect();
             let db_y = mute_y - 56.0 * scale;
             StripLayout {
                 col,
-                name_lcd: Rect::from_center_size(Pos2::new(cx, rect.min.y + 17.0 * scale), Vec2::new(lcd_w, 14.0 * scale)),
-                track: [Pos2::new(cx + 6.0 * scale, out_y + 26.0 * scale), Pos2::new(cx + 6.0 * scale, db_y - 14.0 * scale)],
-                db_lcd: Rect::from_center_size(Pos2::new(cx, db_y), Vec2::new(lcd_w, 12.0 * scale)),
+                name_lcd: Rect::from_center_size(Pos2::new(cx, sy(rect.min.y + 17.0 * scale)), Vec2::new(lcd_w, 14.0 * scale)),
+                track: [Pos2::new(cx + 6.0 * scale, sy(out_y + 26.0 * scale)), Pos2::new(cx + 6.0 * scale, sy(db_y - 14.0 * scale))],
+                db_lcd: Rect::from_center_size(Pos2::new(cx, sy(db_y)), Vec2::new(lcd_w, 12.0 * scale)),
                 mute,
                 profiles,
             }
@@ -138,7 +142,7 @@ struct StripView {
 /// Catalog preview of a board, every column at 0 dB.
 pub fn board_preview(p: &egui::Painter, mt: &ModuleType, rect: Rect, scale: f32, tint: Color32) {
     let jacks: Vec<(u8, [f32; 2])> = mt.jack_defs.iter().map(|j| (j.jack_id, j.offset)).collect();
-    for l in board_layout(&jacks, rect, scale) {
+    for l in board_layout(&jacks, rect, scale, &[]) {
         let name = if l.is_master() { "MASTER".to_string() } else { format!("CH {}", l.col + 1) };
         let v = StripView { name, level: control::UNITY_POS, mute: false, active: 0, locked: false, mute_held: false, profile_held: None };
         paint_strip(p, &l, &v, scale, tint, 0.0);
@@ -147,7 +151,12 @@ pub fn board_preview(p: &egui::Painter, mt: &ModuleType, rect: Rect, scale: f32,
 
 pub fn draw_board(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState, module_id: ModuleId, rect: Rect, scale: f32) {
     let Some(m) = state.modules.get(module_id) else { return };
-    let jacks: Vec<(u8, [f32; 2])> = m.jacks.iter().map(|j| (j.jack_id_num, j.offset)).collect();
+    // where its type puts the jacks (the module's own are moved past open gutters)
+    let jacks: Vec<(u8, [f32; 2])> = match crate::registry::find_module_type(&m.type_name) {
+        Some(mt) => mt.jack_defs.iter().map(|j| (j.jack_id, j.offset)).collect(),
+        None => m.jacks.iter().map(|j| (j.jack_id_num, j.offset)).collect(),
+    };
+    let shifts = state.decor.gutter_shifts(m.uid, crate::registry::gutter_defs(&m.type_name));
     let jack_ids: HashMap<u8, JackId> = m.jacks.iter().map(|j| (j.jack_id_num, j.id)).collect();
     let cols = control::board_columns(m.jacks.iter().map(|j| j.jack_id_num));
     let orig = BoardState::parse(&m.device_name, cols);
@@ -156,7 +165,7 @@ pub fn draw_board(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppSta
     let time = ui.ctx().input(|i| i.time);
     let mut rename: Option<(u8, String)> = None;
 
-    for l in board_layout(&jacks, rect, scale) {
+    for l in board_layout(&jacks, rect, scale, &shifts) {
         let id = |what: &str| egui::Id::new(("board", module_id, l.col, what.to_string()));
         let locked = plugged(control::board_jack(l.col, control::ROLE_COMP));
         let (name, level, mute, active) = if l.is_master() {
@@ -383,7 +392,9 @@ pub fn draw_composite(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut Ap
     let orig = CompositeConfig::parse(&raw);
     let mut cfg = orig.clone();
     let time = ui.ctx().input(|i| i.time);
-    let art_pos = |x: f32, y: f32| panel::art_pos(rect, x, y);
+    // below a gutter's line (STEP, under the UP / DN / RST inputs) moves down when it opens
+    let shifts = state.module_shifts(module_id);
+    let art_pos = |x: f32, y: f32| panel::art_pos(rect, x, crate::state::shifted_y(y, &shifts));
 
     // double-click = 0
     if let Some(v) = knob(

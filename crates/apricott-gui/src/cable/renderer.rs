@@ -414,7 +414,12 @@ fn lead_out(pts: &mut Vec<Pos2>, dir: egui::Vec2, lead: f32, reach: f32, min_r: 
     let target = pts[k];
     let along = if k + 1 < pts.len() { pts[k + 1] - pts[k] } else { pts[k] - pts[k - 1] };
     let along = if along.length() > 0.01 { along.normalized() } else { (target - out).normalized() };
-    let d = (out.distance(target).max(1.0) * 0.4).max(min_r);
+    // the bend's floor gives way to the room ahead when the route carries on that
+    // way close by (a clip just under an upright plug): a full bend would dive past
+    // it and loop back
+    let room = (target - out).dot(dir);
+    let floor = if room >= min_r * 0.5 { min_r.min(room) } else { min_r };
+    let d = (out.distance(target).max(1.0) * 0.4).max(floor);
     let (p0, p1, p2, p3) = (out, out + dir * d, target - along * d, target);
     let curve: Vec<Pos2> = (1..16)
         .map(|i| {

@@ -53,7 +53,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
 
     // ---- settings popup ----
     let panel_width = 200.0;
-    let panel_height = 250.0;
+    let panel_height = 270.0;
     let panel_pos = egui::pos2(
         btn_margin,
         screen.max.y - btn_size - btn_margin - panel_height - 8.0,
@@ -233,6 +233,33 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
             if mute_changed || slider.drag_stopped() || (slider.changed() && !slider.dragged()) {
                 state.ui_sounds.save_settings();
                 state.ui_sounds.play_jack_in(); // preview at the new level
+            }
+
+            // every module's cable gutter at once (one module: the tab at its foot, or G)
+            let gutter_y = fx_y + 50.0;
+            let painter = ui.painter().clone();
+            painter.text(
+                egui::pos2(panel_rect.min.x + 12.0, gutter_y),
+                egui::Align2::LEFT_CENTER,
+                "Cable gutters",
+                egui::FontId::proportional(11.0),
+                egui::Color32::from_gray(200),
+            );
+            for (k, (label, open)) in [("Open all", true), ("Close all", false)].into_iter().enumerate() {
+                let r = egui::Rect::from_min_size(egui::pos2(panel_rect.min.x + 12.0 + k as f32 * 92.0, gutter_y + 10.0), egui::vec2(84.0, 22.0));
+                let resp = ui.interact(r, egui::Id::new(("gutters_all", k)), egui::Sense::click());
+                let btn = if resp.hovered() { "ui/wide-button-hover" } else { "ui/wide-button" };
+                art::draw9(&painter, btn, r, 1.0, [5.0; 4], egui::Color32::WHITE);
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(11.0), egui::Color32::from_gray(200));
+                if resp.clicked() {
+                    let all: Vec<_> = state.modules.keys().collect();
+                    state.set_gutters(&all, open);
+                }
+                resp.on_hover_text(if open {
+                    "Open a cable gutter under every module that has room for one"
+                } else {
+                    "Close every module's cable gutter (clipped cables keep their place)"
+                });
             }
         });
 

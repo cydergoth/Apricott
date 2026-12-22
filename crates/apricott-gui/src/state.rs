@@ -50,6 +50,14 @@ pub enum DragState {
 
 // ---- app state ----
 
+/// Something in the way of a gutter opening.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GutterBlocker {
+    Module(ModuleId),
+    /// A free clip, by index in the decor's clips.
+    Clip(usize),
+}
+
 pub struct AppState {
     pub rack: RackGrid,
     pub modules: SlotMap<ModuleId, ModuleInstance>,
@@ -83,6 +91,8 @@ pub struct AppState {
     pub settings_open: bool,
     pub cable_physics: HashMap<CableId, CablePhysics>,
     pub drag_cable_physics: Option<CablePhysics>,
+    /// The canvas origin and scale the cable physics last ran in.
+    pub physics_view: Option<(egui::Pos2, f32)>,
     pub frame_dt: f32,
     pub cable_seed: u32,
     pub profile_name: String,
@@ -92,6 +102,9 @@ pub struct AppState {
     /// When `profile_list` was last read from the folder (ui time, s).
     pub profile_list_read_at: f64,
     pub profile_warning: Option<Vec<String>>,
+    /// Gutters that just failed to open for lack of room (module, gutter), shown in
+    /// a warning with what's in the way until it is closed or there is room.
+    pub gutter_blocked: Vec<(ModuleId, usize)>,
     pub file_menu_open: bool,
     pub dirty: bool,
     pub autosave_enabled: bool,
@@ -156,6 +169,8 @@ pub struct AppState {
     /// Visual-only canvas decor (areas, notes, cable clips).
     pub decor: crate::decor::DecorUi,
     sent_decor: String,
+    /// Gutter shifts last applied to each module's jack offsets (see `apply_gutter_shifts`).
+    jack_shifts: HashMap<ModuleId, Vec<(f32, f32)>>,
 }
 
 pub struct JackInfo {
@@ -192,6 +207,7 @@ impl AppState {
             settings_open: false,
             cable_physics: HashMap::new(),
             drag_cable_physics: None,
+            physics_view: None,
             frame_dt: 1.0 / 60.0,
             cable_seed: 0,
             profile_name: String::new(),
@@ -200,6 +216,7 @@ impl AppState {
             profile_list: Vec::new(),
             profile_list_read_at: f64::NEG_INFINITY,
             profile_warning: None,
+            gutter_blocked: Vec::new(),
             file_menu_open: false,
             dirty: false,
             autosave_enabled: false,
@@ -241,6 +258,7 @@ impl AppState {
             routing_notices: Vec::new(),
             decor: Default::default(),
             sent_decor: String::new(),
+            jack_shifts: HashMap::new(),
         }
     }
 
@@ -335,8 +353,9 @@ impl AppState {
             }
         }
 
-        let modules: Vec<([i32; 2], [i32; 2])> = self.modules.values().map(|m| (m.pos, m.size)).collect();
+        let modules: Vec<crate::decor::GutterHost> = self.modules.values().map(|m| self.gutter_host(m, [0.0; 2])).collect();
         self.decor.load(decor, &modules);
+        self.apply_gutter_shifts();
         self.sent_decor = self.decor.to_json();
         self.dirty = false;
         self.save_status = SaveStatus::Saved;
@@ -436,9 +455,166 @@ impl AppState {
         self.send_ipc_cmd(ClientMessage::NewRack { cols, rows });
     }
 
+    /// A module as its gutters need it, `shift` (base px) while it's dragged.
+    pub fn gutter_host(&self, m: &ModuleInstance, shift: [f32; 2]) -> crate::decor::GutterHost<'static> {
+        crate::decor::GutterHost { uid: m.uid, pos: m.pos, size: m.size, shift, defs: registry::gutter_defs(&m.type_name) }
+    }
+
+    /// Height a module grows by with its open gutters.
+    pub fn gutter_extra(&self, m: &ModuleInstance) -> i32 {
+        self.decor.open_extra(m.uid, registry::gutter_defs(&m.type_name))
+    }
+
+    /// Where a module sits on the canvas, its open gutters included: (pos, size).
+    pub fn module_box(&self, m: &ModuleInstance) -> ([i32; 2], [i32; 2]) {
+        (m.pos, [m.size[0], m.size[1] + self.gutter_extra(m)])
+    }
+
+    /// Footprints of every module but those `skip` picks.
+    pub fn module_boxes(&self, skip: impl Fn(ModuleId) -> bool) -> Vec<([i32; 2], [i32; 2])> {
+        self.modules.iter().filter(|(id, _)| !skip(*id)).map(|(_, m)| self.module_box(m)).collect()
+    }
+
+    /// Screen rect of a module and its open gutters.
+    pub fn module_box_rect(&self, m: &ModuleInstance, origin: egui::Pos2) -> egui::Rect {
+        let (p, sz) = self.module_box(m);
+        self.rack.module_rect(p, sz, origin)
+    }
+
+    /// Open every closed gutter of `ids` that has room, or close them all if none is closed.
+    pub fn toggle_gutters(&mut self, ids: &[ModuleId]) {
+        let any_closed = ids.iter().filter_map(|id| self.modules.get(*id)).any(|m| {
+            (0..registry::gutter_defs(&m.type_name).len()).any(|g| !self.decor.gutter_open(m.uid, g))
+        });
+        self.set_gutters(ids, any_closed);
+    }
+
+    /// Open (with room) or close every gutter of each of `ids`. Any kept shut for
+    /// lack of room are listed in the warning; if none opened, the bump sound plays.
+    pub fn set_gutters(&mut self, ids: &[ModuleId], open: bool) {
+        let (mut changed, mut blocked) = (false, Vec::new());
+        for id in ids {
+            let (c, b) = self.try_set_gutter(*id, None, open);
+            changed |= c;
+            blocked.extend(b.into_iter().map(|g| (*id, g)));
+        }
+        self.gutters_blocked(changed, blocked);
+    }
+
+    /// Open or close module `id`'s gutter number `g`, or all its gutters. An opening
+    /// gutter makes the module taller: it needs that much room clear below it, or it
+    /// stays shut and the warning says what's in the way. True if any changed.
+    pub fn set_gutter(&mut self, id: ModuleId, g: Option<usize>, open: bool) -> bool {
+        let (changed, blocked) = self.try_set_gutter(id, g, open);
+        self.gutters_blocked(changed, blocked.into_iter().map(|g| (id, g)).collect());
+        changed
+    }
+
+    fn gutters_blocked(&mut self, changed: bool, blocked: Vec<(ModuleId, usize)>) {
+        if blocked.is_empty() {
+            return;
+        }
+        if !changed {
+            self.ui_sounds.play_module_in();
+        }
+        self.gutter_blocked = blocked;
+    }
+
+    /// Module `id`'s open gutters as (line, height), base px: anything drawn below a
+    /// line moves down by its height (see `shifted_y`).
+    pub fn module_shifts(&self, id: ModuleId) -> Vec<(f32, f32)> {
+        self.modules.get(id).map_or_else(Vec::new, |m| self.decor.gutter_shifts(m.uid, registry::gutter_defs(&m.type_name)))
+    }
+
+    /// Where module `id`'s gutter `g` would go if opened now: the strip it grows
+    /// into below the module (canvas pos, size).
+    pub fn gutter_strip(&self, id: ModuleId, g: usize) -> Option<([i32; 2], [i32; 2])> {
+        let m = self.modules.get(id)?;
+        let def = registry::gutter_defs(&m.type_name).get(g)?;
+        let (pos, size) = self.module_box(m);
+        Some(([pos[0], pos[1] + size[1]], [size[0], crate::decor::gutter_h(def.slots)]))
+    }
+
+    /// What's in the way of module `id`'s gutter `g` opening, with its box.
+    pub fn gutter_blockers(&self, id: ModuleId, g: usize) -> Vec<(GutterBlocker, [i32; 2], [i32; 2])> {
+        let Some((at, size)) = self.gutter_strip(id, g) else { return Vec::new() };
+        let hit = |q: [i32; 2], qs: [i32; 2]| apricott_common::module::overlaps_sized(q, qs, at, size);
+        let modules = self
+            .modules
+            .iter()
+            .filter(|(o, _)| *o != id)
+            .map(|(o, m)| (GutterBlocker::Module(o), self.module_box(m)))
+            .filter(|(_, (q, qs))| hit(*q, *qs));
+        let clips = self
+            .decor
+            .free_clips()
+            .filter_map(|i| self.decor.rect_of(crate::decor::DecorRef::Clip(i)).map(|r| (GutterBlocker::Clip(i), ([r[0], r[1]], [r[2], r[3]]))))
+            .filter(|(_, (q, qs))| hit(*q, *qs));
+        modules.chain(clips).map(|(b, (q, qs))| (b, q, qs)).collect()
+    }
+
+    // set_gutter without the sound or warning: (any changed, gutters kept shut for lack of room)
+    fn try_set_gutter(&mut self, id: ModuleId, g: Option<usize>, open: bool) -> (bool, Vec<usize>) {
+        let Some(m) = self.modules.get(id) else { return (false, Vec::new()) };
+        let (uid, defs) = (m.uid, registry::gutter_defs(&m.type_name));
+        let which: Vec<usize> = match g {
+            Some(g) if g < defs.len() => vec![g],
+            Some(_) => vec![],
+            None => (0..defs.len()).collect(),
+        };
+        let todo: Vec<usize> = which.into_iter().filter(|g| self.decor.gutter_open(uid, *g) != open).collect();
+        if todo.is_empty() {
+            return (false, Vec::new());
+        }
+        if !open {
+            for g in todo {
+                self.decor.set_gutter_open(uid, g, false);
+            }
+            self.apply_gutter_shifts();
+            return (true, Vec::new());
+        }
+        let (mut opened, mut blocked) = (false, Vec::new());
+        for g in todo {
+            // the module grows at its foot, into what's below it
+            if !self.gutter_blockers(id, g).is_empty() {
+                blocked.push(g);
+                continue;
+            }
+            self.decor.set_gutter_open(uid, g, true);
+            opened = true;
+        }
+        if opened {
+            self.apply_gutter_shifts();
+        }
+        (opened, blocked)
+    }
+
+    /// Move each module's jacks down past its open gutters, from where its type puts
+    /// them. Everything else on a module is placed from its jacks or its top, so it
+    /// follows. Only modules whose gutters changed are redone.
+    pub fn apply_gutter_shifts(&mut self) {
+        self.jack_shifts.retain(|id, _| self.modules.contains_key(*id));
+        let ids: Vec<ModuleId> = self.modules.keys().collect();
+        for id in ids {
+            let m = &self.modules[id];
+            let want = self.decor.gutter_shifts(m.uid, registry::gutter_defs(&m.type_name));
+            if self.jack_shifts.get(&id).map_or(want.is_empty(), |had| *had == want) {
+                continue;
+            }
+            let Some(mt) = registry::find_module_type(&m.type_name) else { continue };
+            let m = &mut self.modules[id];
+            for j in &mut m.jacks {
+                if let Some(d) = mt.jack_defs.iter().find(|d| d.jack_id == j.jack_id_num) {
+                    j.offset = [d.offset[0], shifted_y(d.offset[1], &want)];
+                }
+            }
+            self.jack_shifts.insert(id, want);
+        }
+    }
+
     /// Add a module at the first free spot on the canvas.
     pub fn add_module(&mut self, module_type: &ModuleType) -> ModuleId {
-        let taken: Vec<([i32; 2], [i32; 2])> = self.modules.values().map(|m| (m.pos, m.size)).collect();
+        let taken = self.module_boxes(|_| false);
         self.add_module_at(module_type, apricott_common::module::free_pos_sized(&taken, module_type.size))
     }
 
@@ -705,6 +881,12 @@ impl AppState {
 
 // ---- helpers ----
 
+/// `y` on a module as drawn without gutters, moved down past the open gutters
+/// `shifts` (line, height) above it.
+pub fn shifted_y(y: f32, shifts: &[(f32, f32)]) -> f32 {
+    y + shifts.iter().filter(|(at, _)| *at <= y).map(|(_, h)| h).sum::<f32>()
+}
+
 /// Side edge of a jack at base-pixel x on a module `width` wide: +1 right, -1 left, 0 neither.
 pub fn edge_of(x: f32, width: i32) -> i8 {
     if x >= width as f32 - 1.0 {
@@ -790,6 +972,149 @@ mod tests {
         s.send_decor();
         assert!(!s.dirty);
         assert!(!s.decor.changed);
+    }
+
+    #[test]
+    fn every_card_has_gutters_clear_of_its_jacks_and_labels() {
+        let _ = state();
+        let types = registry::all_module_types();
+        assert!(types.len() > 20);
+        for mt in types {
+            let defs = registry::gutter_defs(&mt.name);
+            assert!(!defs.is_empty(), "{}: no gutters", mt.name);
+            for d in defs {
+                assert!(d.y > 0.0 && d.y <= mt.size[1] as f32, "{}: \"{}\" off the card", mt.name, d.name);
+                // a jack is 12 px across, its label 10 to 17 px below its middle
+                for j in mt.jack_defs.iter().filter(|j| edge_of(apricott_common::module::jack_offset(j.offset)[0], mt.size[0]) == 0) {
+                    let y = j.offset[1];
+                    assert!(!(y - 7.0 < d.y && d.y < y + 17.0), "{}: \"{}\" at {} runs through {} at {y}", mt.name, d.name, d.y, j.label);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_gutter_opens_only_where_there_is_room() {
+        let mut s = state();
+        // B sits right under A, C has room below
+        let mut b = module(2, 0);
+        b.pos[1] = apricott_common::module::MODULE_H;
+        apply(&mut s, &[module(1, 0), b, module(3, 400)], &[], "");
+        let by_uid = |s: &AppState, uid| s.modules.iter().find(|(_, m)| m.uid == uid).map(|(id, _)| id).unwrap();
+        let (a, b, c) = (by_uid(&s, 1), by_uid(&s, 2), by_uid(&s, 3));
+        // an Amplifier: a gutter under its inputs and one under its outputs
+        assert_eq!(registry::gutter_defs("Amplifier").len(), 2);
+        s.toggle_gutters(&[a]);
+        assert!(!s.decor.gutter_open(1, 0) && !s.decor.gutter_open(1, 1));
+        // the warning names them, and B is what's in the way
+        assert_eq!(s.gutter_blocked, vec![(a, 0), (a, 1)]);
+        assert_eq!(s.gutter_blockers(a, 0).iter().map(|b| b.0).collect::<Vec<_>>(), vec![GutterBlocker::Module(b)]);
+        s.toggle_gutters(&[a, c]);
+        assert!(!s.decor.gutter_open(1, 0) && s.decor.gutter_open(3, 0) && s.decor.gutter_open(3, 1));
+        // C opened, A still couldn't: only A is listed
+        assert_eq!(s.gutter_blocked, vec![(a, 0), (a, 1)]);
+        // open gutters are part of the module's footprint
+        let (h, g2) = (apricott_common::module::MODULE_H, crate::decor::gutter_h(2));
+        assert_eq!(s.module_box(&s.modules[c]).1, [apricott_common::module::MODULE_W, h + 2 * g2]);
+        assert_eq!(s.module_box(&s.modules[b]).1[1], h);
+        // the one under the inputs moves the outputs down past it, the inputs stay
+        let line = registry::gutter_defs("Amplifier")[0].y;
+        for (bj, cj) in s.modules[b].jacks.iter().zip(&s.modules[c].jacks) {
+            let down = if bj.offset[1] < line { 0.0 } else { g2 as f32 };
+            assert_eq!(cj.offset, [bj.offset[0], bj.offset[1] + down], "{}", bj.label);
+        }
+        // all open: the same toggle closes them
+        s.set_gutters(&[b, c], true);
+        assert!(s.decor.gutter_open(2, 0));
+        s.toggle_gutters(&[b, c]);
+        assert!(!s.decor.gutter_open(2, 0) && !s.decor.gutter_open(3, 0));
+        // B moved away and a clip put there instead: now the clip is in the way
+        s.modules[b].pos[1] += 400;
+        s.decor.model.clips.push(crate::decor::Clip { pos: [8, h + 8], slots: 1, ..Default::default() });
+        let clip = s.decor.model.clips.len() - 1;
+        assert_eq!(s.gutter_blockers(a, 0).iter().map(|b| b.0).collect::<Vec<_>>(), vec![GutterBlocker::Clip(clip)]);
+        // moved out of the way too: there's room
+        s.decor.model.clips[clip].pos[1] += 400;
+        assert!(s.gutter_blockers(a, 0).is_empty());
+        assert!(s.set_gutter(a, Some(0), true) && s.decor.gutter_open(1, 0));
+    }
+
+    #[test]
+    fn clips_go_into_gutters_by_double_click_and_drag() {
+        use crate::ui::decor_ui;
+        let mut s = state();
+        apply(&mut s, &[module(1, 0), module(3, 400)], &[], "");
+        let id = |s: &AppState, uid| s.modules.iter().find(|(_, m)| m.uid == uid).map(|(id, _)| id).unwrap();
+        let a = id(&s, 1);
+        s.set_gutters(&[a], true);
+        let sync = |s: &mut AppState| {
+            let hosts: Vec<crate::decor::GutterHost> = s.modules.values().map(|m| s.gutter_host(m, [0.0; 2])).collect();
+            s.decor.sync_gutters(hosts);
+        };
+        sync(&mut s);
+        let (o, k) = (egui::Pos2::ZERO, s.rack.scale);
+        let at = |p: [f32; 2]| crate::decor::to_screen(p, o, k);
+        let tray = s.decor.model.clips[s.decor.gutter_of(1, 0).unwrap()].clone();
+        let row = tray.pos[1] as f32 + 10.0;
+        // double-click the tray: a clip, lying across it
+        assert!(decor_ui::double_clicked(&mut s, at([60.0, row]), o));
+        let clips = |s: &AppState| s.decor.model.clips.iter().filter(|c| !c.is_gutter()).count();
+        assert_eq!(clips(&s), 1);
+        let i = s.decor.model.clips.iter().position(|c| c.mount.is_some()).unwrap();
+        assert!(s.decor.model.clips[i].vertical);
+        // not on top of another
+        assert!(!decor_ui::double_clicked(&mut s, at([62.0, row]), o));
+        assert_eq!(clips(&s), 1);
+        let drag = |s: &mut AppState, from: [f32; 2], to: [f32; 2]| {
+            assert!(decor_ui::drag_started(s, at(from), o, false));
+            decor_ui::update_drag(s, Some(at(to)), o);
+            decor_ui::finish_drag(s, Some(at(to)), o, egui::Rect::EVERYTHING);
+            sync(s);
+        };
+        let middle = |s: &AppState| {
+            let r = s.decor.model.clips[i].rect();
+            [r[0] as f32 + r[2] as f32 * 0.5, r[1] as f32 + r[3] as f32 * 0.5]
+        };
+        // dragged out onto the canvas: a clip on its own
+        let from = middle(&s);
+        drag(&mut s, from, [200.0, 600.0]);
+        assert!(s.decor.model.clips[i].mount.is_none());
+        let free = s.decor.model.clips[i].pos;
+        // onto a module whose gutter is shut: it can't go there and comes back
+        let from = middle(&s);
+        drag(&mut s, from, [450.0, 100.0]);
+        assert_eq!((s.decor.model.clips[i].mount, s.decor.model.clips[i].pos), (None, free));
+        // back into the open gutter, along from where it was
+        let from = middle(&s);
+        drag(&mut s, from, [100.0, row]);
+        let m = s.decor.model.clips[i].mount.unwrap();
+        assert_eq!((m.owner, m.gutter), (1, 0));
+        assert!((m.x - 93).abs() <= 8, "{m:?}");
+    }
+
+    #[test]
+    fn a_gutter_inside_a_board_moves_the_jacks_below_it() {
+        let mut s = state();
+        let mt = registry::find_module_type("Control Board 4").unwrap();
+        let defs = registry::gutter_defs(&mt.name);
+        assert_eq!(defs.len(), 5);
+        let board = IpcModule { type_name: mt.name.clone(), jacks: vec![], ..module(1, 0) };
+        apply(&mut s, &[board], &[], "");
+        let id = s.modules.keys().next().unwrap();
+        let ys = |s: &AppState| s.modules[id].jacks.iter().map(|j| (j.jack_id_num, j.offset[1])).collect::<HashMap<u8, f32>>();
+        let before = ys(&s);
+        // open the one below the outputs: inputs and outputs stay, MUTE moves down
+        assert!(s.set_gutter(id, Some(1), true));
+        let add = crate::decor::gutter_h(defs[1].slots) as f32;
+        let after = ys(&s);
+        for (n, y) in &before {
+            let want = if *y > defs[1].y { y + add } else { *y };
+            assert_eq!(after[n], want, "jack {n}");
+        }
+        assert_eq!(s.module_box(&s.modules[id]).1[1], mt.size[1] + add as i32);
+        // closed again, back where they were
+        assert!(s.set_gutter(id, Some(1), false));
+        assert_eq!(ys(&s), before);
     }
 
     #[test]

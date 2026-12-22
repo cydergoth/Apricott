@@ -92,3 +92,31 @@ y = 484
 jack_id = 100
 jack_style = 2
 signal = "data"
+
+# cable gutters: trays for clips (of this many slots), so cables can run in
+# from the side and turn off to their jacks
+
+[[gutters]]
+name = "Above the inputs"
+y = 32
+slots = 2
+
+[[gutters]]
+name = "Below the outputs"
+y = 101
+slots = 2
+
+[[gutters]]
+name = "Below the MUTE jacks"
+y = 405
+slots = 2
+
+[[gutters]]
+name = "Below the profile jacks"
+y = 466
+slots = 4
+
+[[gutters]]
+name = "Below the COMP and DATA jacks"
+y = 506
+slots = 2

@@ -148,3 +148,28 @@ x = 48
 y = 216
 jack_id = 18
 jack_style = 2
+
+[[gutters]]
+name = "Above the A and B jacks"
+y = 48
+slots = 4
+
+[[gutters]]
+name = "Above the C and D jacks"
+y = 84
+slots = 4
+
+[[gutters]]
+name = "Above the E and F jacks"
+y = 120
+slots = 4
+
+[[gutters]]
+name = "Above the G and H jacks"
+y = 156
+slots = 4
+
+[[gutters]]
+name = "At the foot, below the OUT jacks"
+y = 256
+slots = 2

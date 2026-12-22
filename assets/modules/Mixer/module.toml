@@ -52,3 +52,18 @@ x = 48
 y = 200
 jack_id = 6
 jack_style = 2
+
+[[gutters]]
+name = "Above the A jacks"
+y = 52
+slots = 2
+
+[[gutters]]
+name = "Above the B jacks"
+y = 112
+slots = 2
+
+[[gutters]]
+name = "Below the OUT jacks"
+y = 220
+slots = 2

@@ -60,3 +60,18 @@ y = 116
 jack_id = 9
 jack_style = 1
 signal = "control"
+
+[[gutters]]
+name = "Below the CTRL jacks, above the A jacks"
+y = 133
+slots = 4
+
+[[gutters]]
+name = "Above the B jacks"
+y = 167
+slots = 2
+
+[[gutters]]
+name = "At the foot, below the OUT jacks"
+y = 256
+slots = 2

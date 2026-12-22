@@ -11,6 +11,7 @@ pub mod module_widget;
 pub mod new_rack_dialog;
 pub mod panel;
 pub mod profile_dialog;
+pub mod gutter_warning;
 pub mod profile_warning;
 pub mod rack_viewport;
 mod routing_notices;
@@ -38,6 +39,7 @@ pub fn draw(ctx: &egui::Context, state: &mut AppState) {
     new_rack_dialog::draw(ctx, state);
     profile_dialog::draw(ctx, state);
     profile_warning::draw(ctx, state);
+    gutter_warning::draw(ctx, state);
     if state.ipc.is_some() {
         status_indicator::draw(ctx, state);
     }

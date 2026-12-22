@@ -31,8 +31,14 @@ pub fn draw_module(
     // screen px per base px
     let scale = slot_rect.height() / size[1] as f32;
     let board = matches!(audio_kind, AudioKind::ControlBoard | AudioKind::DeckPage);
+    let extra = state.modules.get(module_id).map_or(0, |m| state.gutter_extra(m));
 
-    super::panel::draw_panel_sized(painter, slot_rect, scale, egui::Color32::WHITE, !board);
+    // open gutters make the faceplate taller: their strips go in, what's below moves down
+    let plate = egui::Rect::from_min_max(slot_rect.min, slot_rect.max + egui::vec2(0.0, extra as f32 * scale));
+    super::panel::draw_panel_sized(painter, plate, scale, egui::Color32::WHITE, false);
+    if !board {
+        super::panel::draw_lcd_window(painter, super::lcd::lcd_rect(slot_rect), scale, egui::Color32::WHITE);
+    }
     pair_marks(
         painter,
         slot_rect,
@@ -100,6 +106,8 @@ pub fn draw_module(
         );
     }
 
+    gutter_tab(ui, painter, state, module_id, slot_rect, plate, scale);
+
     for (jack_id, jack_kind, label, offset, jack_style, _, signal) in jacks_info {
         let o = apricott_common::module::jack_offset(offset);
         let jack_pos = egui::pos2(slot_rect.min.x + o[0] * scale, slot_rect.min.y + o[1] * scale);
@@ -108,6 +116,80 @@ pub fn draw_module(
             ui, painter, state, jack_id, jack_kind, &label, jack_pos, scale,
             &type_name, jack_style, signal, edge,
         );
+    }
+}
+
+// pull tab at the module's foot, shown on hover: opens or closes its cable gutter,
+// or with several, a list to pick which are open
+fn gutter_tab(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppState, module_id: ModuleId, rect: egui::Rect, plate: egui::Rect, scale: f32) {
+    let Some(m) = state.modules.get(module_id) else { return };
+    let (uid, defs) = (m.uid, crate::registry::gutter_defs(&m.type_name));
+    if defs.is_empty() {
+        return;
+    }
+    let popup = egui::Id::new(("gutter_menu", module_id));
+    let menu_open = ui.memory(|mem| mem.is_popup_open(popup));
+    let busy = !matches!(state.drag_state, crate::state::DragState::Idle)
+        || state.cable_interaction.is_dragging()
+        || state.decor.drag.is_some()
+        || state.box_select.is_some();
+    if !menu_open && (busy || !ui.rect_contains_pointer(plate)) {
+        return;
+    }
+    let open: Vec<bool> = (0..defs.len()).map(|g| state.decor.gutter_open(uid, g)).collect();
+    let all_open = open.iter().all(|o| *o);
+    // in the blank strip along the module's own foot (under any gutters that open
+    // inside it, above one that opens below it), between the screws
+    let shifts = state.decor.gutter_shifts(uid, defs);
+    let h = rect.height() / scale;
+    let foot = rect.min.y + (h + shifts.iter().filter(|(y, _)| *y < h).map(|(_, a)| a).sum::<f32>()) * scale;
+    let tab = egui::Rect::from_center_size(egui::pos2(rect.center().x, foot - 4.5 * scale), egui::vec2(28.0, 7.0) * scale);
+    let resp = ui.interact(tab, egui::Id::new(("gutter_tab", module_id)), egui::Sense::click());
+    let hot = resp.hovered() || menu_open;
+    painter.rect_filled(tab, 2.0 * scale, if hot { egui::Color32::from_rgb(40, 44, 54) } else { egui::Color32::from_rgb(52, 58, 70) });
+    painter.rect_stroke(tab, 2.0 * scale, egui::Stroke::new(0.6 * scale, egui::Color32::from_rgb(16, 17, 21)), egui::StrokeKind::Inside);
+    // chevron: down to open, up to close (all open)
+    let c = tab.center();
+    let (w, hh) = (4.0 * scale, if all_open { -1.6 } else { 1.6 } * scale);
+    let col = if hot { egui::Color32::from_rgb(255, 176, 72) } else { egui::Color32::from_gray(190) };
+    let stroke = egui::Stroke::new(1.0 * scale, col);
+    painter.line_segment([c + egui::vec2(-w, -hh), c + egui::vec2(0.0, hh)], stroke);
+    painter.line_segment([c + egui::vec2(0.0, hh), c + egui::vec2(w, -hh)], stroke);
+    if defs.len() == 1 {
+        if resp.clicked() {
+            state.toggle_gutters(&[module_id]);
+        }
+        resp.on_hover_text(if all_open { "Close the cable gutter (G)" } else { "Open a cable gutter: drop clips in it (or double-click it) to run cables along this module (G)" });
+        return;
+    }
+    if resp.clicked() {
+        ui.memory_mut(|mem| mem.toggle_popup(popup));
+    }
+    let mut set: Option<(Option<usize>, bool)> = None;
+    egui::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        ui.set_min_width(170.0);
+        ui.label("Cable gutters");
+        for (g, d) in defs.iter().enumerate() {
+            let mut on = open[g];
+            let label = format!("{}  ({}-slot clips)", d.name, d.slots);
+            if ui.checkbox(&mut on, label).changed() {
+                set = Some((Some(g), on));
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Open all").clicked() {
+                set = Some((None, true));
+            }
+            if ui.button("Close all").clicked() {
+                set = Some((None, false));
+            }
+        });
+    });
+    if let Some((g, on)) = set {
+        state.set_gutter(module_id, g, on);
+    }
+    if !menu_open {
+        resp.on_hover_text("Cable gutters: choose which are open, then drop clips in them or double-click one (G opens or closes them all)");
     }
 }
 
@@ -485,7 +567,8 @@ fn draw_gain_knob(ui: &mut egui::Ui, painter: &egui::Painter, state: &mut AppSta
     let time = ui.ctx().input(|i| i.time);
     super::lcd::draw(painter, super::lcd::lcd_rect(rect), &format!("GAIN {:.0}%", gain * 100.0), time);
 
-    let c = egui::pos2(rect.center().x, rect.min.y + 140.0 * scale);
+    // moves down past a gutter opened above it (the one under the inputs)
+    let c = egui::pos2(rect.center().x, rect.min.y + crate::state::shifted_y(140.0, &state.module_shifts(module_id)) * scale);
     let r = 20.0 * scale;
     let (a0, a1) = (-225.0_f32.to_radians(), 45.0_f32.to_radians()); // 7 to 5 o'clock
     let angle = |v: f32| a0 + (a1 - a0) * (v / 2.0);
